@@ -2,20 +2,20 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#1D4ED8" id="meta-theme-color" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F172A" id="meta-theme-color" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="Billing App" />
-  <title>GST &amp; Non-GST Billing</title>
+  <meta name="apple-mobile-web-app-title" content="Smart Bill Pro" id="meta-app-title" />
+  <title id="page-title">Smart Bill Pro — GST &amp; Non-GST Cloud Billing</title>
 
-  <!-- PWA Manifest & App Icons (relative paths for GitHub Pages subpath hosting) -->
-  <link rel="manifest" href="./manifest.json" />
-  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
-  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png" />
+  <!-- PWA Manifest & Icons (dynamically personalized per shop when logo uploaded) -->
+  <link rel="manifest" id="app-manifest" href="./manifest.json" />
+  <link rel="icon" id="app-favicon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" id="app-apple-icon" sizes="192x192" href="./icon-192.png" />
 
-  <!-- Clean typography with instant system fallback -->
+  <!-- Typography with fast system fallback -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -23,80 +23,36 @@
     rel="stylesheet"
   />
 
-  <!-- Core stylesheet -->
+  <!-- Core Stylesheet -->
   <link rel="stylesheet" href="./style.css" />
 
-  <!-- Reliable CDN libraries for A4 PDF & UPI QR generation -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js" defer></script>
+  <!-- Reliable CDN libraries for Vector A4 PDF (jsPDF + AutoTable) & UPI QR generation -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" defer></script>
+
+  <!-- App Modules (strictly relative paths) -->
+  <script src="./pdf.js" defer></script>
+  <script src="./admin.js" defer></script>
+  <script src="./app.js" defer></script>
 </head>
 <body data-mode="">
 
   <!-- =========================================================
-       APP LAUNCHER SCREEN (TWO 100% SEPARATE SOFTWARES)
+       1. PUBLIC SAAS WEBSITE (LOGIN + NEW SHOP SIGNUP + PRICING)
        ========================================================= -->
-  <div id="launcher-screen" class="launcher-screen">
-    <div class="launcher-inner">
-      <div class="launcher-brand">
-        <div class="launcher-logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-            <polyline points="14 2 14 8 20 8"/>
-            <line x1="8" y1="13" x2="16" y2="13"/>
-            <line x1="8" y1="17" x2="13" y2="17"/>
-          </svg>
-        </div>
-        <h1>Billing &amp; Ledger</h1>
-        <p>Select your billing workspace. Each workspace keeps its own separate parties, invoices, ledger &amp; settings.</p>
-      </div>
-
-      <div class="launcher-cards">
-        <!-- GST Billing Card -->
-        <button type="button" class="launcher-card launcher-card-gst" data-launch-mode="GST">
-          <div class="launcher-card-top">
-            <span class="launcher-card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/>
-                <path d="M8 7h8"/>
-                <path d="M8 11h8"/>
-                <path d="M8 15h5"/>
-              </svg>
-            </span>
-            <span class="launcher-pill">TAX INVOICE</span>
+  <div id="landing-screen" class="landing-screen">
+    <header class="landing-nav">
+      <div class="container landing-nav-inner">
+        <a href="#top" class="brand-lockup" aria-label="Platform Home">
+          <img src="./icon-192.png" alt="Logo" class="brand-logo" width="40" height="40" />
+          <div class="brand-meta">
+            <span class="brand-name" data-platform-name>Smart Bill Pro</span>
+            <span class="brand-tag">GST &amp; Non-GST Cloud Billing</span>
           </div>
-          <h2>GST Billing</h2>
-          <p>HSN/SAC codes, CGST/SGST &amp; IGST auto-calculation, GSTIN parties, tax invoice PDFs &amp; party ledger.</p>
-          <div class="launcher-cta">
-            <span>Open GST Software</span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
-          </div>
-        </button>
-
-        <!-- Non-GST Billing Card -->
-        <button type="button" class="launcher-card launcher-card-nongst" data-launch-mode="NonGST">
-          <div class="launcher-card-top">
-            <span class="launcher-card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="4" width="18" height="16" rx="2"/>
-                <line x1="7" y1="9" x2="17" y2="9"/>
-                <line x1="7" y1="13" x2="13" y2="13"/>
-                <circle cx="16.5" cy="15.5" r="1.5"/>
-              </svg>
-            </span>
-            <span class="launcher-pill">ESTIMATE / BILL</span>
-          </div>
-          <h2>Non-GST Billing</h2>
-          <p>Fast simple cash &amp; udhaar bills, optional discount, clean estimate PDFs &amp; separate party outstanding.</p>
-          <div class="launcher-cta">
-            <span>Open Non-GST Software</span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
-          </div>
-        </button>
-      </div>
-
-      <div class="launcher-install-wrap">
-        <button type="button" id="btn-install-app" class="launcher-install-btn hidden">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        </a>
+        <button type="button" id="landing-install-btn" class="btn-nav-install">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
@@ -104,142 +60,672 @@
           <span>Install App</span>
         </button>
       </div>
+    </header>
 
-      <p class="launcher-footnote">Synced securely with Google Sheets &bull; Mobile-first A4 PDF &amp; UPI QR</p>
+    <main id="top" class="landing-main">
+      <!-- Hero + Auth Card Split -->
+      <section class="hero-section">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <div class="hero-pill">
+              <span class="hero-pill-dot"></span>
+              <span><strong data-trial-days>7</strong>-Day Free Trial &bull; Built for Indian Businesses</span>
+            </div>
+            <h1 class="hero-title">
+              Run <span class="text-gst">GST</span> &amp; <span class="text-nongst">Non-GST</span> Billing in One Fast App
+            </h1>
+            <p class="hero-subtitle">
+              Every shop gets its own private cloud database, crisp A4 PDF invoices with UPI QR codes, party outstanding ledger, and one-tap WhatsApp reminders.
+            </p>
+            <div class="hero-trust-row">
+              <div class="trust-chip">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                Private Shop Sheet
+              </div>
+              <div class="trust-chip">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                Works on Mobile &amp; PC
+              </div>
+              <div class="trust-chip">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                Instant UPI QR
+              </div>
+            </div>
+          </div>
+
+          <!-- Auth Card (Login / Create New Shop) -->
+          <div class="auth-card" id="auth-card">
+            <div class="auth-tabs" role="tablist" aria-label="Account Access">
+              <button type="button" class="auth-tab active" role="tab" aria-selected="true" data-auth-tab="login" id="tab-btn-login">
+                Login
+              </button>
+              <button type="button" class="auth-tab" role="tab" aria-selected="false" data-auth-tab="signup" id="tab-btn-signup">
+                Create New Shop (<span data-trial-days>7</span>-Day Free Trial)
+              </button>
+            </div>
+
+            <!-- Login Form -->
+            <form id="login-form" class="auth-form" novalidate>
+              <div class="form-field">
+                <label for="login-username">Username or Mobile Number</label>
+                <input
+                  id="login-username"
+                  type="text"
+                  class="input"
+                  placeholder="e.g. rajesh_traders or 9876543210"
+                  autocomplete="username"
+                  autocapitalize="none"
+                  required
+                />
+              </div>
+              <div class="form-field">
+                <label for="login-password">Password</label>
+                <div class="pwd-wrap">
+                  <input
+                    id="login-password"
+                    type="password"
+                    class="input input-pwd"
+                    placeholder="Enter your password"
+                    autocomplete="current-password"
+                    required
+                  />
+                  <button type="button" class="pwd-toggle" data-toggle-pwd="login-password" aria-label="Show password" aria-pressed="false"></button>
+                </div>
+              </div>
+              <div id="login-error" class="form-alert form-alert-error hidden" role="alert"></div>
+              <button type="submit" id="login-submit" class="btn btn-primary btn-block btn-lg">
+                Sign In to Workspace
+              </button>
+              <p class="auth-switch-hint">
+                New shop owner? <button type="button" class="link-inline" data-auth-tab="signup">Start your <span data-trial-days>7</span>-day free trial</button>
+              </p>
+            </form>
+
+            <!-- Signup Form -->
+            <form id="signup-form" class="auth-form hidden" novalidate>
+              <div class="form-field">
+                <label for="su-shop-name">Shop / Business Name *</label>
+                <input
+                  id="su-shop-name"
+                  type="text"
+                  class="input"
+                  placeholder="e.g. Shree Ganesh Traders"
+                  autocomplete="organization"
+                  required
+                />
+              </div>
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="su-owner-name">Owner Name *</label>
+                  <input
+                    id="su-owner-name"
+                    type="text"
+                    class="input"
+                    placeholder="Full name"
+                    autocomplete="name"
+                    required
+                  />
+                </div>
+                <div class="form-field">
+                  <label for="su-phone">10-Digit Mobile *</label>
+                  <input
+                    id="su-phone"
+                    type="tel"
+                    inputmode="numeric"
+                    maxlength="10"
+                    class="input"
+                    placeholder="9876543210"
+                    autocomplete="tel"
+                    required
+                  />
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="su-username">Username <span class="label-hint">(lowercase, no spaces)</span> *</label>
+                <input
+                  id="su-username"
+                  type="text"
+                  class="input"
+                  placeholder="e.g. ganeshtraders"
+                  autocomplete="username"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  required
+                />
+              </div>
+              <div class="form-field">
+                <label for="su-password">Password *</label>
+                <div class="pwd-wrap">
+                  <input
+                    id="su-password"
+                    type="password"
+                    class="input input-pwd"
+                    placeholder="Create a strong password (min 6 chars)"
+                    autocomplete="new-password"
+                    required
+                  />
+                  <button type="button" class="pwd-toggle" data-toggle-pwd="su-password" aria-label="Show password" aria-pressed="false"></button>
+                </div>
+              </div>
+
+              <div id="signup-error" class="form-alert form-alert-error hidden" role="alert"></div>
+              <div id="signup-progress" class="signup-progress hidden" aria-live="polite">
+                <span class="spinner spinner-blue"></span>
+                <div>
+                  <strong>Setting up your shop workspace &amp; cloud database...</strong>
+                  <small>Creating your dedicated Google Sheet. Please wait 10–15 seconds.</small>
+                </div>
+              </div>
+
+              <button type="submit" id="signup-submit" class="btn btn-emerald btn-block btn-lg">
+                Start Free Trial
+              </button>
+              <p class="auth-switch-hint">
+                Already have an account? <button type="button" class="link-inline" data-auth-tab="login">Login here</button>
+              </p>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3 Feature Highlight Cards -->
+      <section class="features-section">
+        <div class="container">
+          <div class="section-head">
+            <h2>Everything a modern Indian shop needs</h2>
+            <p>Zero accounting jargon. Built for speed on mobile phones and desktop counters.</p>
+          </div>
+          <div class="features-grid">
+            <article class="feature-card">
+              <div class="feature-icon fi-blue">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="18" rx="1.5"/><rect x="14" y="3" width="7" height="18" rx="1.5"/></svg>
+              </div>
+              <h3>Separate GST &amp; Non-GST Softwares</h3>
+              <p>Keep Tax Invoices (HSN, CGST/SGST, IGST) completely isolated from simple Estimate/Cash Bills with separate party lists, numbering, and ledgers.</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon fi-emerald">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><rect x="8" y="13" width="4" height="4"/><line x1="14" y1="13" x2="16" y2="13"/><line x1="14" y1="17" x2="16" y2="17"/></svg>
+              </div>
+              <h3>A4 PDF Invoice + UPI QR</h3>
+              <p>Generate print-ready A4 PDF bills and party statements with Indian amount-in-words, your bank details, and a scannable UPI QR code for instant payments.</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon fi-amber">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+              </div>
+              <h3>Party Outstanding Ledger &amp; WhatsApp Reminders</h3>
+              <p>Track accurate Udhaar balances with zero double counting, record partial payments, and send exact ₹ due reminders directly on WhatsApp.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Simple Pricing Strip -->
+      <section class="pricing-section" id="pricing">
+        <div class="container">
+          <div class="pricing-banner">
+            <div class="pricing-intro">
+              <span class="badge badge-trial-pill"><span data-trial-days>7</span>-Day Free Trial</span>
+              <h2>Simple, transparent shop pricing</h2>
+              <p>Try everything free for <span data-trial-days>7</span> days. No hidden charges, no credit card needed.</p>
+            </div>
+            <div class="pricing-cards">
+              <div class="price-card">
+                <div class="price-card-label">Monthly Plan</div>
+                <div class="price-amount">
+                  <span class="price-currency">₹</span><span data-monthly-price>149</span><span class="price-period">/mo</span>
+                </div>
+                <ul class="price-perks">
+                  <li>GST &amp; Non-GST Workspaces</li>
+                  <li>Unlimited PDFs &amp; UPI QR</li>
+                  <li>Private Shop Google Sheet</li>
+                </ul>
+                <button type="button" class="btn btn-secondary btn-block" data-auth-tab="signup" data-scroll-auth>
+                  Start <span data-trial-days>7</span>-Day Free Trial
+                </button>
+              </div>
+
+              <div class="price-card price-card-featured">
+                <span class="best-value-badge">Best Value</span>
+                <div class="price-card-label">Yearly Plan</div>
+                <div class="price-amount">
+                  <span class="price-currency">₹</span><span data-yearly-price>999</span><span class="price-period">/yr</span>
+                </div>
+                <div class="price-savings" id="landing-yearly-savings">Save big every year</div>
+                <ul class="price-perks">
+                  <li>Everything in Monthly Plan</li>
+                  <li>Priority WhatsApp Support</li>
+                  <li>12 Months Uninterrupted Access</li>
+                </ul>
+                <button type="button" class="btn btn-primary btn-block" data-auth-tab="signup" data-scroll-auth>
+                  Start <span data-trial-days>7</span>-Day Free Trial
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="landing-footer">
+      <div class="container landing-footer-inner">
+        <span>&copy; <span id="footer-year">2026</span> <strong data-platform-name>Smart Bill Pro</strong>. Cloud Billing for Indian Shops.</span>
+        <a id="landing-support-link" href="#" target="_blank" rel="noopener noreferrer" class="footer-wa-link">
+          WhatsApp Support
+        </a>
+      </div>
+    </footer>
+  </div>
+
+  <!-- =========================================================
+       2. ACCOUNT BLOCKED SCREEN
+       ========================================================= -->
+  <div id="blocked-screen" class="status-lock-screen hidden">
+    <div class="status-lock-card">
+      <div class="lock-icon-circle lock-icon-red">
+        <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
+      </div>
+      <h1>Account Blocked</h1>
+      <p id="blocked-message" class="lock-desc">
+        Your shop account has been temporarily blocked by the platform administrator. Please contact support to reactivate access.
+      </p>
+      <div class="lock-shop-meta" id="blocked-shop-meta"></div>
+      <div class="lock-actions">
+        <a id="blocked-whatsapp-btn" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp btn-block btn-lg">
+          Contact Owner on WhatsApp
+        </a>
+        <button type="button" id="blocked-refresh-btn" class="btn btn-secondary btn-block">
+          Check Status Again
+        </button>
+        <button type="button" id="blocked-logout-btn" class="btn btn-ghost btn-block">
+          Logout
+        </button>
+      </div>
     </div>
   </div>
 
   <!-- =========================================================
-       MAIN WORKSPACE SHELL
+       3. SUBSCRIPTION RENEWAL & AUTO-EXPIRY LOCK SCREEN
        ========================================================= -->
-  <div id="app-shell" class="app-shell hidden">
+  <div id="renewal-screen" class="renewal-screen hidden">
+    <div class="renewal-container">
+      <div class="renewal-topbar">
+        <button type="button" id="renewal-back-btn" class="btn btn-secondary btn-sm hidden">
+          &larr; Back to App
+        </button>
+        <span class="renewal-brand" data-platform-name>Smart Bill Pro</span>
+        <button type="button" id="renewal-logout-btn" class="btn btn-ghost btn-sm">
+          Logout
+        </button>
+      </div>
 
-    <!-- Persistent Top Header -->
-    <header class="app-header">
-      <div class="header-inner">
-        <div class="header-left">
-          <span id="mode-badge" class="mode-badge">GST Billing</span>
-          <span id="header-business-name" class="header-business-name">Loading…</span>
+      <div class="renewal-card">
+        <div class="renewal-hero">
+          <div class="lock-icon-circle lock-icon-amber" id="renewal-icon-wrap">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          </div>
+          <span class="badge" id="renewal-status-badge">Subscription Expired</span>
+          <h1 id="renewal-title">Renew Your Shop Subscription</h1>
+          <p id="renewal-subtitle" class="renewal-sub">
+            Select a plan, scan the UPI QR code to pay, and send your payment screenshot on WhatsApp for instant activation.
+          </p>
         </div>
-        <div class="header-actions">
-          <button type="button" id="btn-sync" class="icon-btn icon-btn-label" aria-label="Sync data" title="Sync with Google Sheets">
-            <svg class="icon-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-              <path d="M3 3v5h5"/>
-              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
-              <path d="M16 16h5v5"/>
-            </svg>
-            <span class="hide-xs">Sync</span>
+
+        <div class="renewal-shop-strip">
+          <div class="meta-cell">
+            <span class="meta-label">Shop Name</span>
+            <strong id="renewal-shop-name">—</strong>
+          </div>
+          <div class="meta-cell">
+            <span class="meta-label">Shop ID</span>
+            <strong id="renewal-shop-id">—</strong>
+          </div>
+          <div class="meta-cell">
+            <span class="meta-label">Current Plan</span>
+            <strong id="renewal-plan-name">—</strong>
+          </div>
+          <div class="meta-cell">
+            <span class="meta-label">Expiry Date</span>
+            <strong id="renewal-expiry-date">—</strong>
+          </div>
+        </div>
+
+        <div class="renewal-body-grid">
+          <!-- Plan Toggle Cards -->
+          <div class="renewal-plans-col">
+            <h3 class="mini-heading">1. Choose Renewal Plan</h3>
+            <button type="button" class="plan-toggle-card" data-select-plan="monthly" id="plan-card-monthly">
+              <div class="ptc-left">
+                <span class="ptc-radio"></span>
+                <div>
+                  <strong>Monthly Plan</strong>
+                  <small>30 days full access</small>
+                </div>
+              </div>
+              <div class="ptc-price">₹<span data-monthly-price>149</span></div>
+            </button>
+
+            <button type="button" class="plan-toggle-card selected" data-select-plan="yearly" id="plan-card-yearly">
+              <span class="best-value-badge">Best Value</span>
+              <div class="ptc-left">
+                <span class="ptc-radio"></span>
+                <div>
+                  <strong>Yearly Plan</strong>
+                  <small id="renewal-yearly-hint">365 days full access</small>
+                </div>
+              </div>
+              <div class="ptc-price">₹<span data-yearly-price>999</span></div>
+            </button>
+
+            <div class="renewal-steps-box">
+              <div class="mini-heading">2. Send Screenshot &amp; Unlock</div>
+              <ol>
+                <li>Scan the QR code with GPay, PhonePe, Paytm, or any UPI app.</li>
+                <li>Tap the green button below and send the payment screenshot on WhatsApp.</li>
+                <li>Once activated (usually in seconds), tap <strong>Already Paid? Refresh Status</strong>.</li>
+              </ol>
+            </div>
+          </div>
+
+          <!-- Owner UPI QR Box -->
+          <div class="renewal-qr-col">
+            <div class="qr-card">
+              <div class="qr-card-head">
+                <span class="qr-card-title">Scan &amp; Pay via UPI</span>
+                <span class="qr-amount-pill" id="renewal-qr-amount">₹999</span>
+              </div>
+              <div class="qr-box" id="renewal-qr-box">
+                <div class="qr-loading">Generating QR...</div>
+              </div>
+              <div class="qr-payee-info">
+                <div class="qr-payee-name" id="renewal-payee-name">Smart Bill Pro</div>
+                <div class="qr-upi-row">
+                  <code id="renewal-upi-id">—</code>
+                  <button type="button" id="renewal-copy-upi-btn" class="btn btn-secondary btn-sm">Copy UPI ID</button>
+                </div>
+              </div>
+              <a id="renewal-open-upi-btn" href="#" class="btn btn-outline-blue btn-sm btn-block">
+                Pay with UPI App on Phone
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div class="renewal-cta-bar">
+          <a id="renewal-whatsapp-btn" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp btn-lg btn-block">
+            Send Payment Screenshot on WhatsApp
+          </a>
+          <button type="button" id="renewal-refresh-btn" class="btn btn-primary btn-lg btn-block">
+            Already Paid? Refresh Status
           </button>
-          <button type="button" id="btn-settings" class="icon-btn" aria-label="Settings" title="Business Settings">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3"/>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
-            </svg>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       4. WORKSPACE LAUNCHER (AFTER LOGIN)
+       ========================================================= -->
+  <div id="launcher-screen" class="launcher-screen hidden">
+    <!-- Slim Subscription Warning Bar (daysLeft <= 5 for non-Admin) -->
+    <div id="launcher-sub-banner" class="sub-banner hidden" role="status"></div>
+
+    <header class="launcher-header">
+      <div class="container launcher-header-inner">
+        <div class="brand-lockup">
+          <img id="launcher-shop-logo" src="./icon-192.png" alt="Shop Logo" class="brand-logo shop-logo-frame" width="40" height="40" />
+          <div class="brand-meta">
+            <span class="brand-name" id="launcher-shop-name">My Shop</span>
+            <span class="brand-tag" id="launcher-user-meta">Owner</span>
+          </div>
+        </div>
+
+        <div class="launcher-header-actions">
+          <button type="button" id="launcher-sub-badge" class="sub-pill hidden" title="View or renew subscription">
+            7 days left
           </button>
-          <button type="button" id="btn-switch-mode" class="icon-btn icon-btn-label" aria-label="Switch Software" title="Switch Software">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
-              <polyline points="16 17 21 12 16 7"/>
-              <line x1="21" y1="12" x2="9" y2="12"/>
-            </svg>
-            <span class="hide-sm">Switch</span>
+          <button type="button" id="btn-install-app" class="btn btn-secondary btn-sm">
+            Install App
+          </button>
+          <button type="button" id="btn-change-password" class="btn btn-secondary btn-sm">
+            Change Password
+          </button>
+          <button type="button" id="btn-logout" class="btn btn-ghost btn-sm">
+            Logout
           </button>
         </div>
       </div>
     </header>
 
-    <!-- Sync Status Banner (only shown when syncing error/offline or initial loading hint) -->
-    <div id="sync-banner" class="sync-banner hidden">
-      <span id="sync-banner-text"></span>
-      <button type="button" id="sync-banner-retry" class="sync-banner-btn hidden">Retry</button>
-    </div>
+    <main class="launcher-main container">
+      <!-- Master Admin Panel Entry (visible ONLY when role === "Admin") -->
+      <button type="button" id="btn-open-admin" class="admin-launch-banner hidden">
+        <div class="alb-left">
+          <span class="alb-badge">SAAS OWNER</span>
+          <div>
+            <strong>Master Admin Panel</strong>
+            <small>Manage all shops, renewals, blocked accounts, passwords &amp; pricing</small>
+          </div>
+        </div>
+        <span class="alb-cta">Open Panel &rarr;</span>
+      </button>
 
-    <!-- Main Scrollable Content Area -->
-    <main class="app-main" id="app-main">
-      <!-- Dynamic views rendered cleanly by app.js -->
-      <section id="view-dashboard" class="view-section"></section>
-      <section id="view-new-bill" class="view-section hidden"></section>
-      <section id="view-parties" class="view-section hidden"></section>
-      <section id="view-ledger" class="view-section hidden"></section>
-      <section id="view-bills" class="view-section hidden"></section>
-    </main>
+      <div class="launcher-heading">
+        <h1>Choose Your Billing Software</h1>
+        <p>GST and Non-GST workspaces are completely separate — independent parties, bill series, ledgers &amp; settings.</p>
+      </div>
 
-    <!-- Fixed Bottom Navigation Bar (4 Tabs) -->
-    <nav class="bottom-nav" aria-label="Primary Navigation">
-      <div class="bottom-nav-inner">
-        <button type="button" class="nav-tab active" data-tab="dashboard">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1z"/>
-          </svg>
-          <span>Home</span>
+      <div class="workspace-cards-grid">
+        <!-- GST Software Card -->
+        <button type="button" class="ws-card ws-card-gst" id="launch-gst-btn" data-launch-mode="GST">
+          <div class="ws-card-top">
+            <span class="ws-badge ws-badge-gst">TAX INVOICE</span>
+            <span class="ws-series">Series: GST-2026-001</span>
+          </div>
+          <div class="ws-icon ws-icon-gst">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          </div>
+          <h2>GST Billing Software</h2>
+          <p>Full Tax Invoices with HSN/SAC, auto CGST + SGST vs IGST by State Code, GSTIN tracking &amp; tax summary PDFs.</p>
+          <span class="ws-enter">Open GST Software &rarr;</span>
         </button>
-        <button type="button" class="nav-tab" data-tab="new-bill">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"/>
-            <line x1="12" y1="8" x2="12" y2="16"/>
-            <line x1="8" y1="12" x2="16" y2="12"/>
-          </svg>
-          <span>New Bill</span>
-        </button>
-        <button type="button" class="nav-tab" data-tab="parties">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
-            <circle cx="9" cy="7" r="4"/>
-            <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
-            <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
-          </svg>
-          <span>Parties</span>
-        </button>
-        <button type="button" class="nav-tab" data-tab="bills">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-            <polyline points="14 2 14 8 20 8"/>
-            <line x1="8" y1="13" x2="16" y2="13"/>
-            <line x1="8" y1="17" x2="13" y2="17"/>
-          </svg>
-          <span>Bills</span>
+
+        <!-- Non-GST Software Card -->
+        <button type="button" class="ws-card ws-card-nongst" id="launch-nongst-btn" data-launch-mode="NonGST">
+          <div class="ws-card-top">
+            <span class="ws-badge ws-badge-nongst">ESTIMATE / BILL</span>
+            <span class="ws-series">Series: BILL-001</span>
+          </div>
+          <div class="ws-icon ws-icon-nongst">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1-2-1Z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>
+          </div>
+          <h2>Non-GST Billing Software</h2>
+          <p>Clean, fast Cash Memos &amp; Estimates with Item, Qty, Rate, Discount, Balance Due &amp; UPI QR — zero tax clutter.</p>
+          <span class="ws-enter">Open Non-GST Software &rarr;</span>
         </button>
       </div>
+
+      <div class="launcher-footer-note">
+        <span id="launcher-shop-id-pill"></span>
+        <span>&bull; Powered by <strong data-platform-name>Smart Bill Pro</strong></span>
+      </div>
+    </main>
+  </div>
+
+  <!-- =========================================================
+       5. MASTER ADMIN PANEL (VISIBLE ONLY TO role === "Admin")
+       ========================================================= -->
+  <div id="admin-screen" class="admin-screen hidden">
+    <header class="admin-header">
+      <div class="container admin-header-inner">
+        <div class="admin-title-wrap">
+          <button type="button" id="admin-back-btn" class="btn-admin-ghost">
+            &larr; Launcher
+          </button>
+          <div>
+            <div class="admin-kicker">MASTER ADMIN PANEL</div>
+            <h1 data-platform-name>Smart Bill Pro</h1>
+          </div>
+        </div>
+        <button type="button" id="admin-refresh-btn" class="btn-admin-gold">
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    <div class="admin-tabs-bar">
+      <div class="container admin-tabs-inner">
+        <button type="button" class="admin-tab active" data-admin-tab="shops" id="admin-tab-shops">
+          All Shops
+        </button>
+        <button type="button" class="admin-tab" data-admin-tab="settings" id="admin-tab-settings">
+          Platform Settings
+        </button>
+      </div>
+    </div>
+
+    <main class="container admin-main" id="admin-content">
+      <!-- Populated dynamically by admin.js -->
+    </main>
+  </div>
+
+  <!-- =========================================================
+       6. ACTIVE BILLING WORKSPACE (GST / NonGST)
+       ========================================================= -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Desktop Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="sidebar-brand">
+          <img id="sidebar-shop-logo" src="./icon-192.png" alt="Shop Logo" width="36" height="36" class="sidebar-logo shop-logo-frame" />
+          <div class="sidebar-brand-text">
+            <strong id="sidebar-shop-name">My Shop</strong>
+            <span id="sidebar-mode-badge" class="mode-badge">GST</span>
+          </div>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Workspace Navigation">
+          <button type="button" class="nav-item active" data-tab="dashboard">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            <span>Home</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="new-bill">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+            <span>New Bill</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="parties">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Parties</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="bills">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>Bills</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-bottom">
+        <button type="button" class="sidebar-action" id="sb-switch-btn">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+          <span>Switch Software</span>
+        </button>
+        <button type="button" class="sidebar-action" id="sb-settings-btn">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+        <button type="button" class="sidebar-action" id="sb-password-btn">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Change Password</span>
+        </button>
+        <button type="button" class="sidebar-action sidebar-action-danger" id="sb-logout-btn">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          <span>Logout</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="shell-main">
+      <!-- Slim Subscription Warning Bar -->
+      <div id="app-sub-banner" class="sub-banner hidden" role="status"></div>
+
+      <!-- Top Header Bar -->
+      <header class="app-topbar">
+        <div class="topbar-left">
+          <button type="button" id="btn-switch-software" class="btn-switch-pill" title="Switch between GST & Non-GST software">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            <span>Switch Software</span>
+          </button>
+          <img id="topbar-shop-logo" src="./icon-192.png" alt="Shop Logo" class="topbar-shop-logo shop-logo-frame" width="34" height="34" />
+          <div class="topbar-title-wrap">
+            <h1 id="topbar-title">GST Billing</h1>
+            <span id="topbar-subtitle" class="topbar-subtitle">TAX INVOICE</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button type="button" id="btn-sync" class="icon-btn" title="Sync with Google Sheets" aria-label="Sync">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          </button>
+          <button type="button" id="btn-settings" class="icon-btn" title="Software Settings" aria-label="Settings">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Sync Status Bar -->
+      <div id="sync-banner" class="sync-banner hidden" role="status"></div>
+
+      <!-- View Content -->
+      <main id="view-container" class="view-container"></main>
+    </div>
+
+    <!-- Mobile Fixed Bottom Navigation -->
+    <nav class="bottom-nav" aria-label="Mobile Navigation">
+      <button type="button" class="bnav-item active" data-tab="dashboard">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        <span>Home</span>
+      </button>
+      <button type="button" class="bnav-item" data-tab="new-bill">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+        <span>New Bill</span>
+      </button>
+      <button type="button" class="bnav-item" data-tab="parties">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>Parties</span>
+      </button>
+      <button type="button" class="bnav-item" data-tab="bills">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        <span>Bills</span>
+      </button>
     </nav>
   </div>
 
   <!-- =========================================================
-       MODAL BACKDROP & SLIDE-UP SHEETS
+       GLOBAL MODAL, PDF LOADER & TOASTS
        ========================================================= -->
-  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" id="modal-backdrop"></div>
-    <div class="modal-sheet" id="modal-sheet">
-      <div class="modal-grabber" aria-hidden="true"></div>
+  <div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card" id="modal-card">
       <div class="modal-header">
-        <h3 id="modal-title">Modal</h3>
-        <button type="button" class="modal-close" id="modal-close" aria-label="Close">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18"/>
-            <line x1="6" y1="6" x2="18" y2="18"/>
-          </svg>
-        </button>
+        <h2 id="modal-title">Modal</h2>
+        <button type="button" id="modal-close" class="modal-close-btn" aria-label="Close modal">&times;</button>
       </div>
-      <div class="modal-body" id="modal-body"></div>
+      <div id="modal-body" class="modal-body"></div>
     </div>
   </div>
 
-  <!-- Full-screen Busy / PDF Overlay -->
-  <div id="busy-overlay" class="busy-overlay hidden" role="status" aria-live="polite">
-    <div class="busy-card">
-      <div class="spinner spinner-lg"></div>
-      <p id="busy-text">Working…</p>
+  <div id="pdf-progress-overlay" class="pdf-overlay hidden" aria-live="assertive">
+    <div class="pdf-overlay-card">
+      <span class="spinner spinner-lg"></span>
+      <strong id="pdf-progress-text">Generating A4 PDF...</strong>
+      <small>Preparing invoice layout &amp; UPI QR code</small>
     </div>
   </div>
 
-  <!-- Offscreen / Underlay A4 PDF Stage (mounted cleanly at top-left during html2pdf capture) -->
-  <div id="pdf-stage" class="pdf-stage hidden" aria-hidden="true"></div>
-
-  <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <!-- App Scripts -->
-  <script src="./pdf.js" defer></script>
-  <script src="./app.js" defer></script>
 </body>
 </html>

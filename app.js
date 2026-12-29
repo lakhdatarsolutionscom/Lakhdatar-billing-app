@@ -1,14 +1,34 @@
 /* =========================================================
-   VyaparFlow — Main Application Module (app.js)
-   Dual Completely Isolated Billing Workspaces: GST & NonGST
-   Backend: Google Apps Script Web App API (Google Sheets)
+   Smart Bill Pro — Main Multi-Shop SaaS Module (app.js)
+   Pure Vanilla JS | Zero Build Tools | Dual Isolated Workspaces
    ========================================================= */
 (function () {
   "use strict";
 
-  const API_URL = "https://script.google.com/macros/s/AKfycbya69a3yEDzv2a30aQgrtyKBnlly3omSYQZ9AoSt6tQi9hvqJ3bwtPFbCNgdg2lHrcW/exec";
+  const API_URL =
+    "https://script.google.com/macros/s/AKfycbxia696Sx02aLRveOqcSHHCCIxDCPmS8tfpzaRDIqAtL7zNNBF950b2XQzuRRoAJIvJAg/exec";
 
-  const CACHE_KEY_PREFIX = "vyaparflow_cache_v1_";
+  const LS_TOKEN = "authToken";
+  const LS_USER = "authUser";
+  const LS_SUB = "authSub";
+  const LS_CONFIG = "platformConfig";
+  const CACHE_PREFIX = "sbp_ws_cache_v1_";
+
+  const DEFAULT_PLATFORM_CONFIG = {
+    PlatformName: "Smart Bill Pro",
+    OwnerUPI: "",
+    OwnerPayeeName: "Smart Bill Pro",
+    OwnerWhatsApp: "",
+    TrialDays: 7,
+    MonthlyPrice: 149,
+    YearlyPrice: 999,
+    PoweredByText: "Powered by Smart Bill Pro",
+    WebsiteURL: "",
+    ShowBrandingOnPDF: "Yes"
+  };
+
+  const UNIT_PRESETS = ["NOS", "PCS", "KG", "GM", "LTR", "MTR", "BOX", "SET", "PAIR", "DOZ", "PKT", "BAG"];
+
   const GST_RATES = [0, 5, 12, 18, 28];
 
   // Official 36 Indian States & Union Territories GST Codes
@@ -51,33 +71,71 @@
     { code: "38", name: "Ladakh" }
   ];
 
-  // Clean fresh workspace state generator (guarantees 100% separation on switch)
+  const EYE_OPEN_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
+  const EYE_OFF_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+
+  /* ---------------------------------------------------------
+     RUNTIME STATE
+     --------------------------------------------------------- */
+  let uidSeq = 1;
+  let deferredInstallPrompt = null;
+  let modalLocked = false;
+  let modalOnClose = null;
+  let renewalState = {
+    selectedPlan: "yearly", // "monthly" | "yearly"
+    isLocked: false,
+    previousScreen: "launcher-screen"
+  };
+
+  function uid() {
+    uidSeq += 1;
+    return `id_${Date.now()}_${uidSeq}`;
+  }
+
+  function getTodayISO() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function createEmptyItem(mode) {
+    return mode === "GST"
+      ? { id: uid(), name: "", hsn: "", qty: "1", unit: "NOS", rate: "", discountValue: "", discountType: "%", gstRate: "5" }
+      : { id: uid(), name: "", qty: "1", unit: "NOS", rate: "", discountValue: "", discountType: "%" };
+  }
+
   function createEmptyDraft(mode) {
     return {
+      editingBillId: null,
+      editingBillNo: "",
       partyId: "",
+      partyQuery: "",
       billDate: getTodayISO(),
       items: [createEmptyItem(mode)],
       discount: "",
       paymentType: "unpaid", // "unpaid" | "partial" | "full"
       partialAmount: "",
       paymentMode: "Cash",
-      notes: ""
+      notes: "",
+      transportOpen: false,
+      extra: {
+        ChallanNo: "",
+        ChallanDate: "",
+        EWayBillNo: "",
+        Transport: "",
+        TransportID: ""
+      }
     };
   }
 
-  function createEmptyItem(mode) {
-    return mode === "GST"
-      ? { id: uid(), name: "", hsn: "", qty: "1", rate: "", gstRate: "18" }
-      : { id: uid(), name: "", qty: "1", rate: "" };
-  }
-
-  const state = {
+  const ws = {
     activeMode: null, // strictly "GST" | "NonGST" | null
     currentTab: "dashboard", // "dashboard" | "new-bill" | "parties" | "ledger" | "bills"
     selectedPartyId: null,
     isLoading: false,
     hasLoadedOnce: false,
-    lastSyncedAt: null,
     syncError: null,
     settings: {},
     parties: [],
@@ -86,57 +144,16 @@
     partySearch: "",
     partyFilter: "all", // "all" | "pending" | "settled"
     billSearch: "",
-    billDateFilterMode: "all", // "all" | "today" | "month" | "custom"
+    billDateFilter: "all", // "all" | "today" | "month" | "custom"
     billCustomDate: "",
     draft: createEmptyDraft("GST")
   };
 
-  let uidCounter = 1;
-  let toastTimer = null;
-  let modalLocked = false;
-  let modalOnClose = null;
-  let deferredInstallPrompt = null;
-
-  /* ---------------------------------------------------------
-     DOM REFERENCES
-     --------------------------------------------------------- */
   const $ = (id) => document.getElementById(id);
 
-  const dom = {
-    launcher: $("launcher-screen"),
-    btnInstallApp: $("btn-install-app"),
-    appShell: $("app-shell"),
-    metaTheme: $("meta-theme-color"),
-    modeBadge: $("mode-badge"),
-    headerBizName: $("header-business-name"),
-    btnSync: $("btn-sync"),
-    btnSettings: $("btn-settings"),
-    btnSwitch: $("btn-switch-mode"),
-    syncBanner: $("sync-banner"),
-    syncBannerText: $("sync-banner-text"),
-    syncBannerRetry: $("sync-banner-retry"),
-    viewDashboard: $("view-dashboard"),
-    viewNewBill: $("view-new-bill"),
-    viewParties: $("view-parties"),
-    viewLedger: $("view-ledger"),
-    viewBills: $("view-bills"),
-    modalRoot: $("modal-root"),
-    modalBackdrop: $("modal-backdrop"),
-    modalTitle: $("modal-title"),
-    modalBody: $("modal-body"),
-    modalClose: $("modal-close"),
-    busyOverlay: $("busy-overlay"),
-    busyText: $("busy-text"),
-    toastContainer: $("toast-container")
-  };
-
   /* ---------------------------------------------------------
-     UTILITIES & FORMATTING
+     UTILITIES
      --------------------------------------------------------- */
-  function uid() {
-    return "i" + Date.now().toString(36) + "_" + (uidCounter++);
-  }
-
   function esc(str) {
     return String(str == null ? "" : str)
       .replace(/&/g, "&amp;")
@@ -149,7 +166,6 @@
   function toNum(v) {
     if (typeof v === "number") return Number.isFinite(v) ? v : 0;
     const cleaned = String(v == null ? "" : v).replace(/,/g, "").trim();
-    if (!cleaned) return 0;
     const n = Number(cleaned);
     return Number.isFinite(n) ? n : 0;
   }
@@ -163,372 +179,596 @@
     return Math.abs(r) < 0.005 ? 0 : r;
   }
 
-  function fmtINR(amount, forceDecimals) {
+  function fmtINR(amount, decimals = 2) {
     const val = cleanZero(amount);
-    const hasPaise = Math.abs(val - Math.round(val)) > 0.001;
-    const decimals = forceDecimals === true ? 2 : (forceDecimals === false ? 0 : (hasPaise ? 2 : 0));
-    return "₹" + val.toLocaleString("en-IN", {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals
-    });
+    return (
+      "₹" +
+      Math.abs(val).toLocaleString("en-IN", {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals
+      })
+    );
   }
 
-  function getTodayISO() {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
-  }
-
-  function normalizeDateISO(val) {
-    if (!val) return "";
+  function fmtDate(val) {
+    if (!val) return "-";
     const s = String(val).trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-    // DD/MM/YYYY or DD-MM-YYYY fallback
-    const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
-    if (dmy) {
-      return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+      const [y, m, d] = s.slice(0, 10).split("-");
+      return `${d}/${m}/${y}`;
     }
     const dt = new Date(s);
     if (!Number.isNaN(dt.getTime())) {
-      const y = dt.getFullYear();
-      const m = String(dt.getMonth() + 1).padStart(2, "0");
       const d = String(dt.getDate()).padStart(2, "0");
-      return `${y}-${m}-${d}`;
+      const m = String(dt.getMonth() + 1).padStart(2, "0");
+      const y = dt.getFullYear();
+      return `${d}/${m}/${y}`;
     }
     return s;
   }
 
-  function fmtDateShort(val) {
-    const iso = normalizeDateISO(val);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return val ? String(val) : "-";
-    const [y, m, d] = iso.split("-").map(Number);
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return `${String(d).padStart(2, "0")} ${months[(m - 1) || 0]} ${y}`;
+  function parseDateISO(val) {
+    if (!val) return "";
+    const s = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const dt = new Date(s);
+    if (Number.isNaN(dt.getTime())) return "";
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
   }
 
-  function fmtDateDDMMYYYY(val) {
-    const iso = normalizeDateISO(val);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return val ? String(val) : "-";
-    const [y, m, d] = iso.split("-");
-    return `${d}/${m}/${y}`;
-  }
-
-  function fmtTimeShort(ts) {
-    if (!ts) return "";
-    const d = new Date(ts);
-    if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
-  }
-
-  function parseItemsJSON(raw) {
-    if (Array.isArray(raw)) return raw;
-    if (typeof raw === "string" && raw.trim()) {
-      try {
-        const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? parsed : [];
-      } catch (_e) {
-        return [];
-      }
-    }
-    return [];
-  }
-
-  function normId(val) {
-    return String(val == null ? "" : val).trim();
-  }
-
-  function normalizeStateCode(code) {
-    const digits = String(code == null ? "" : code).replace(/\D/g, "").trim();
+  function normalizeWhatsAppPhone(raw) {
+    const digits = String(raw || "").replace(/\D/g, "");
     if (!digits) return "";
-    return digits.padStart(2, "0").slice(-2);
-  }
-
-  function getInitials(name) {
-    const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
-    if (!parts.length) return "?";
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return (parts[0][0] + parts[1][0]).toUpperCase();
-  }
-
-  function sanitizePhoneForWhatsApp(phone) {
-    let digits = String(phone || "").replace(/\D/g, "");
-    if (!digits) return "";
-    if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
-    if (digits.length === 10) digits = "91" + digits;
+    if (digits.length === 10) return "91" + digits;
+    if (digits.length === 11 && digits.startsWith("0")) return "91" + digits.slice(1);
     return digits;
   }
 
-  function openWhatsApp(phone, message) {
-    const num = sanitizePhoneForWhatsApp(phone);
-    const url = num
-      ? `https://wa.me/${num}?text=${encodeURIComponent(message)}`
-      : `https://wa.me/?text=${encodeURIComponent(message)}`;
-    window.open(url, "_blank", "noopener,noreferrer");
+  function buildWhatsAppUrl(phone, text) {
+    const wa = normalizeWhatsAppPhone(phone);
+    return wa
+      ? `https://wa.me/${wa}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
   }
 
-  function isGSTMode() {
-    return state.activeMode === "GST";
+  function normId(v) {
+    return String(v == null ? "" : v).trim();
   }
 
-  function getNextBillPreview() {
-    const prefix = state.settings.InvoicePrefix || (isGSTMode() ? "GST/" : "BILL-");
-    const nextNo = toNum(state.settings.NextInvoiceNo) || 1;
-    return `${prefix}${String(Math.floor(nextNo)).padStart(3, "0")}`;
+  function resolveStateCode(code, name) {
+    const c = String(code || "").trim();
+    if (/^\d{1,2}$/.test(c)) {
+      const padded = c.padStart(2, "0");
+      if (INDIAN_STATES.some((s) => s.code === padded)) return padded;
+    }
+    const n = String(name || "").trim().toLowerCase();
+    if (n) {
+      const found = INDIAN_STATES.find((s) => s.name.toLowerCase() === n);
+      if (found) return found.code;
+    }
+    return "";
   }
 
-  /* ---------------------------------------------------------
-     TOAST, BUSY OVERLAY & MODAL HELPERS
-     --------------------------------------------------------- */
+  function getStateNameByCode(code) {
+    const found = INDIAN_STATES.find((s) => s.code === String(code || "").padStart(2, "0"));
+    return found ? found.name : "";
+  }
+
+  function getEyeIconHtml(isOpen) {
+    return isOpen ? EYE_OFF_SVG : EYE_OPEN_SVG;
+  }
+
   function showToast(msg, type = "info") {
-    if (toastTimer) clearTimeout(toastTimer);
-    dom.toastContainer.innerHTML = `<div class="toast ${esc(type)}">${esc(msg)}</div>`;
-    toastTimer = setTimeout(() => {
-      dom.toastContainer.innerHTML = "";
-    }, 3200);
+    const container = $("toast-container");
+    if (!container) return;
+    const el = document.createElement("div");
+    el.className = `toast ${type === "success" ? "toast-success" : type === "error" ? "toast-error" : type === "warning" ? "toast-warning" : ""}`;
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transition = "opacity 0.25s ease";
+      setTimeout(() => el.remove(), 260);
+    }, 3400);
   }
 
-  function setBusy(visible, text = "Working…") {
-    dom.busyText.textContent = text;
-    dom.busyOverlay.classList.toggle("hidden", !visible);
+  function setPdfOverlay(visible, text) {
+    const ov = $("pdf-progress-overlay");
+    if (!ov) return;
+    const txt = $("pdf-progress-text");
+    if (txt && text) txt.textContent = text;
+    ov.classList.toggle("hidden", !visible);
   }
 
-  function openModal({ title, bodyHtml, locked = false, onClose = null }) {
-    modalLocked = locked;
-    modalOnClose = onClose;
-    dom.modalTitle.textContent = title;
-    dom.modalBody.innerHTML = bodyHtml;
-    dom.modalRoot.classList.remove("hidden");
-    document.body.style.overflow = "hidden";
-    return dom.modalBody;
+  /* ---------------------------------------------------------
+     LOCAL STORAGE SESSION & CONFIG
+     --------------------------------------------------------- */
+  function readJsonLS(key, fallback = null) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (_e) {
+      return fallback;
+    }
   }
 
-  function closeModal(force = false) {
-    if (modalLocked && !force) return;
-    dom.modalRoot.classList.add("hidden");
-    dom.modalBody.innerHTML = "";
-    document.body.style.overflow = "";
-    modalLocked = false;
-    const cb = modalOnClose;
-    modalOnClose = null;
-    if (typeof cb === "function") cb();
+  function writeJsonLS(key, value) {
+    try {
+      if (value == null) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(value));
+    } catch (_e) {}
   }
 
-  function setModalLocked(locked) {
-    modalLocked = locked;
-    dom.modalClose.disabled = locked;
+  function getAuthToken() {
+    try {
+      return String(localStorage.getItem(LS_TOKEN) || "").trim();
+    } catch (_e) {
+      return "";
+    }
   }
 
-  function openConfirmDialog({ title, message, confirmText = "Confirm", danger = false, onConfirm }) {
-    const body = openModal({
-      title,
-      bodyHtml: `
-        <p style="margin:0;color:var(--text-secondary);font-size:0.92rem;line-height:1.5;">${message}</p>
-        <div class="modal-footer-actions">
-          <button type="button" class="btn btn-outline" data-modal-cancel>Cancel</button>
-          <button type="button" class="btn ${danger ? "btn-danger" : "btn-primary"}" data-modal-confirm>${esc(confirmText)}</button>
-        </div>
-      `
+  function getAuthUser() {
+    const raw = readJsonLS(LS_USER, null);
+    if (!raw) return null;
+    if (typeof raw === "string") {
+      return { username: raw, ownerName: raw, shopName: "", shopId: "", role: "Owner" };
+    }
+    return raw;
+  }
+
+  function getAuthSub() {
+    return readJsonLS(LS_SUB, null);
+  }
+
+  function getPlatformConfig() {
+    const saved = readJsonLS(LS_CONFIG, null);
+    return { ...DEFAULT_PLATFORM_CONFIG, ...(saved || {}) };
+  }
+
+  function normalizePlatformConfig(raw) {
+    if (!raw || typeof raw !== "object") return getPlatformConfig();
+    const rawShow = raw.ShowBrandingOnPDF ?? raw.showBrandingOnPDF ?? raw.showBrandingOnPdf;
+    let showBrand = "Yes";
+    if (rawShow === false || String(rawShow || "").trim().toLowerCase() === "no" || String(rawShow || "").trim().toLowerCase() === "false") {
+      showBrand = "No";
+    }
+    const platformName = String(raw.PlatformName || raw.platformName || DEFAULT_PLATFORM_CONFIG.PlatformName).trim();
+    return {
+      PlatformName: platformName,
+      OwnerUPI: String(raw.OwnerUPI || raw.ownerUPI || raw.ownerUpi || "").trim(),
+      OwnerPayeeName: String(raw.OwnerPayeeName || raw.ownerPayeeName || platformName || DEFAULT_PLATFORM_CONFIG.OwnerPayeeName).trim(),
+      OwnerWhatsApp: String(raw.OwnerWhatsApp || raw.ownerWhatsApp || "").replace(/\D/g, ""),
+      TrialDays: Math.max(0, Math.floor(Number(raw.TrialDays ?? raw.trialDays ?? DEFAULT_PLATFORM_CONFIG.TrialDays))),
+      MonthlyPrice: Math.max(1, Math.round(Number(raw.MonthlyPrice ?? raw.monthlyPrice ?? DEFAULT_PLATFORM_CONFIG.MonthlyPrice))),
+      YearlyPrice: Math.max(1, Math.round(Number(raw.YearlyPrice ?? raw.yearlyPrice ?? DEFAULT_PLATFORM_CONFIG.YearlyPrice))),
+      PoweredByText: String(
+        raw.PoweredByText ?? raw.poweredByText ?? `Powered by ${platformName}`
+      ).trim(),
+      WebsiteURL: String(raw.WebsiteURL ?? raw.websiteURL ?? raw.websiteUrl ?? "").trim(),
+      ShowBrandingOnPDF: showBrand
+    };
+  }
+
+  function setPlatformConfig(raw) {
+    const cfg = normalizePlatformConfig(raw);
+    writeJsonLS(LS_CONFIG, cfg);
+    applyPlatformConfigToUI(cfg);
+    return cfg;
+  }
+
+  function normalizeAuthUser(raw, fallbackUsername = "") {
+    if (!raw || typeof raw !== "object") {
+      return {
+        username: String(raw || fallbackUsername || "").trim(),
+        ownerName: String(raw || fallbackUsername || "").trim(),
+        shopName: "",
+        shopId: "",
+        phone: "",
+        role: "Owner",
+        shopLogo: ""
+      };
+    }
+    return {
+      username: String(raw.username || raw.Username || fallbackUsername || "").trim(),
+      ownerName: String(raw.ownerName || raw.OwnerName || raw.name || raw.Name || raw.username || fallbackUsername || "").trim(),
+      shopName: String(raw.shopName || raw.ShopName || "").trim(),
+      shopId: String(raw.shopId || raw.ShopID || raw.id || "").trim(),
+      phone: String(raw.phone || raw.Phone || raw.mobile || "").trim(),
+      role: String(raw.role || raw.Role || "Owner").trim(),
+      shopLogo: String(raw.shopLogo || raw.ShopLogo || raw.LogoDataURL || raw.logoDataURL || "").trim()
+    };
+  }
+
+  /* ---------------------------------------------------------
+     DYNAMIC SHOP LOGO & PWA BRANDING (HEADER + LAUNCHER + INSTALL)
+     --------------------------------------------------------- */
+  let activeManifestBlobUrl = null;
+  let lastBrandingSig = "";
+
+  function isValidLogoUrl(url) {
+    const s = String(url || "").trim();
+    return Boolean(s && (s.startsWith("data:image/") || /^https?:\/\//i.test(s)));
+  }
+
+  function applyShopLogoElements(logoDataURL) {
+    const src = isValidLogoUrl(logoDataURL) ? String(logoDataURL).trim() : "./icon-192.png";
+    ["launcher-shop-logo", "sidebar-shop-logo", "topbar-shop-logo"].forEach((id) => {
+      const el = $(id);
+      if (el) el.src = src;
     });
+  }
 
-    body.querySelector("[data-modal-cancel]").addEventListener("click", () => closeModal());
-    const confirmBtn = body.querySelector("[data-modal-confirm]");
-    confirmBtn.addEventListener("click", async () => {
-      confirmBtn.disabled = true;
-      setModalLocked(true);
-      const orig = confirmBtn.textContent;
-      confirmBtn.innerHTML = `<span class="spinner"></span> Please wait…`;
-      try {
-        await onConfirm();
-        setModalLocked(false);
-        closeModal(true);
-      } catch (err) {
-        setModalLocked(false);
-        confirmBtn.disabled = false;
-        confirmBtn.textContent = orig;
-        showToast(err.message || "Action failed.", "error");
+  function renderSquarePwaIcon(img, size) {
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    const r = Math.round(size * 0.16);
+    // White rounded background so transparent logos stay crisp on mobile home screens
+    ctx.fillStyle = "#FFFFFF";
+    ctx.beginPath();
+    ctx.moveTo(r, 0);
+    ctx.lineTo(size - r, 0);
+    ctx.quadraticCurveTo(size, 0, size, r);
+    ctx.lineTo(size, size - r);
+    ctx.quadraticCurveTo(size, size, size - r, size);
+    ctx.lineTo(r, size);
+    ctx.quadraticCurveTo(0, size, 0, size - r);
+    ctx.lineTo(0, r);
+    ctx.quadraticCurveTo(0, 0, r, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    const pad = Math.round(size * 0.1);
+    const maxBox = size - pad * 2;
+    const ratio = Math.min(maxBox / Math.max(1, img.width), maxBox / Math.max(1, img.height));
+    const dw = Math.max(1, Math.round(img.width * ratio));
+    const dh = Math.max(1, Math.round(img.height * ratio));
+    const dx = Math.round((size - dw) / 2);
+    const dy = Math.round((size - dh) / 2);
+    ctx.drawImage(img, dx, dy, dw, dh);
+    return canvas.toDataURL("image/png");
+  }
+
+  function applyShopAppBranding(shopName, logoDataURL) {
+    const cleanName = String(shopName || "").trim();
+    const cleanLogo = isValidLogoUrl(logoDataURL) ? String(logoDataURL).trim() : "";
+
+    applyShopLogoElements(cleanLogo);
+
+    const manifestLink = $("app-manifest");
+    const favLink = $("app-favicon");
+    const appleLink = $("app-apple-icon");
+    const metaTitle = $("meta-app-title");
+
+    if (cleanName) {
+      document.title = `${cleanName} - Billing`;
+      if (metaTitle) metaTitle.setAttribute("content", cleanName.slice(0, 12));
+    } else {
+      const pName = getPlatformConfig().PlatformName;
+      document.title = `${pName} — GST & Non-GST Cloud Billing`;
+      if (metaTitle) metaTitle.setAttribute("content", pName);
+    }
+
+    const sig = `${cleanName}::${cleanLogo.length}::${cleanLogo.slice(-24)}`;
+    if (sig === lastBrandingSig) return;
+    lastBrandingSig = sig;
+
+    if (!cleanLogo) {
+      if (activeManifestBlobUrl) {
+        URL.revokeObjectURL(activeManifestBlobUrl);
+        activeManifestBlobUrl = null;
       }
-    });
-  }
-
-  /* ---------------------------------------------------------
-     SVG ICONS (Clean inline icons, zero extra requests)
-     --------------------------------------------------------- */
-  const ICONS = {
-    plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
-    pdf: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><polyline points="9.5 15.5 12 18 14.5 15.5"/></svg>`,
-    whatsapp: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`,
-    trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`,
-    edit: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`,
-    search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
-    back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>`,
-    rupee: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12"/><path d="M6 8h12"/><path d="M6 13l8.5 8"/><path d="M6 13h3a4 4 0 0 0 0-10"/></svg>`,
-    alert: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
-    check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
-    chevronDown: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
-    emptyDoc: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
-    emptyUsers: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`
-  };
-
-  /* ---------------------------------------------------------
-     LOCALSTORAGE CACHE (STRICTLY SEPARATED PER MODE)
-     --------------------------------------------------------- */
-  function cacheKey(mode) {
-    return CACHE_KEY_PREFIX + mode;
-  }
-
-  function saveCache(mode, payload) {
-    try {
-      localStorage.setItem(cacheKey(mode), JSON.stringify({
-        savedAt: Date.now(),
-        settings: payload.settings || {},
-        parties: payload.parties || [],
-        bills: payload.bills || [],
-        payments: payload.payments || []
-      }));
-    } catch (_e) {
-      // Storage quota full or blocked; safe to ignore
-    }
-  }
-
-  function loadCache(mode) {
-    try {
-      const raw = localStorage.getItem(cacheKey(mode));
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return null;
-      return parsed;
-    } catch (_e) {
-      return null;
-    }
-  }
-
-  /* ---------------------------------------------------------
-     DATA NORMALIZATION & API LAYER
-     --------------------------------------------------------- */
-  function normalizeBill(b) {
-    return {
-      ...b,
-      BillID: normId(b.BillID),
-      BillNo: String(b.BillNo == null ? "" : b.BillNo).trim(),
-      BillDate: normalizeDateISO(b.BillDate),
-      PartyID: normId(b.PartyID),
-      PartyName: String(b.PartyName == null ? "" : b.PartyName).trim(),
-      PartyPhone: String(b.PartyPhone == null ? "" : b.PartyPhone).trim(),
-      PartyGSTIN: String(b.PartyGSTIN == null ? "" : b.PartyGSTIN).trim(),
-      PartyState: String(b.PartyState == null ? "" : b.PartyState).trim(),
-      ItemsJSON: parseItemsJSON(b.ItemsJSON),
-      TaxableAmount: toNum(b.TaxableAmount),
-      CGST: toNum(b.CGST),
-      SGST: toNum(b.SGST),
-      IGST: toNum(b.IGST),
-      RoundOff: toNum(b.RoundOff),
-      SubTotal: toNum(b.SubTotal),
-      Discount: toNum(b.Discount),
-      GrandTotal: toNum(b.GrandTotal),
-      PaidAtCreation: toNum(b.PaidAtCreation),
-      PaymentMode: String(b.PaymentMode == null ? "" : b.PaymentMode).trim(),
-      Status: String(b.Status == null ? "" : b.Status).trim(),
-      Notes: String(b.Notes == null ? "" : b.Notes).trim()
-    };
-  }
-
-  function normalizeParty(p) {
-    return {
-      ...p,
-      PartyID: normId(p.PartyID),
-      Name: String(p.Name == null ? "" : p.Name).trim(),
-      Phone: String(p.Phone == null ? "" : p.Phone).trim(),
-      Address: String(p.Address == null ? "" : p.Address).trim(),
-      GSTIN: String(p.GSTIN == null ? "" : p.GSTIN).trim(),
-      State: String(p.State == null ? "" : p.State).trim(),
-      StateCode: normalizeStateCode(p.StateCode),
-      OpeningBalance: toNum(p.OpeningBalance)
-    };
-  }
-
-  function normalizePayment(pay) {
-    return {
-      ...pay,
-      PaymentID: normId(pay.PaymentID),
-      PaymentDate: normalizeDateISO(pay.PaymentDate),
-      PartyID: normId(pay.PartyID),
-      PartyName: String(pay.PartyName == null ? "" : pay.PartyName).trim(),
-      Amount: toNum(pay.Amount),
-      Mode: String(pay.Mode == null ? "" : pay.Mode).trim(),
-      ReferenceBillNo: String(pay.ReferenceBillNo == null ? "" : pay.ReferenceBillNo).trim(),
-      Note: String(pay.Note == null ? "" : pay.Note).trim()
-    };
-  }
-
-  function applyFetchedData(data, savedAt) {
-    state.settings = (data && data.settings && typeof data.settings === "object") ? { ...data.settings } : {};
-    state.parties = Array.isArray(data.parties) ? data.parties.map(normalizeParty) : [];
-    state.bills = Array.isArray(data.bills) ? data.bills.map(normalizeBill) : [];
-    state.payments = Array.isArray(data.payments) ? data.payments.map(normalizePayment) : [];
-    state.hasLoadedOnce = true;
-    state.lastSyncedAt = savedAt || Date.now();
-    updateHeaderBusinessName();
-  }
-
-  function updateHeaderBusinessName() {
-    if (!state.activeMode) return;
-    const defaultLabel = isGSTMode() ? "GST Business" : "Non-GST Business";
-    dom.headerBizName.textContent = state.settings.BusinessName || defaultLabel;
-  }
-
-  function setSyncBanner(text, isError = false, showRetry = false) {
-    if (!text) {
-      dom.syncBanner.classList.add("hidden");
-      dom.syncBanner.classList.remove("error");
-      dom.syncBannerRetry.classList.add("hidden");
+      if (manifestLink) manifestLink.setAttribute("href", "./manifest.json");
+      if (favLink) favLink.setAttribute("href", "./icon-192.png");
+      if (appleLink) appleLink.setAttribute("href", "./icon-192.png");
       return;
     }
-    dom.syncBannerText.textContent = text;
-    dom.syncBanner.classList.remove("hidden");
-    dom.syncBanner.classList.toggle("error", isError);
-    dom.syncBannerRetry.classList.toggle("hidden", !showRetry);
+
+    // Generate crisp 192x192 & 512x512 square PNG icons offscreen
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const icon192 = renderSquarePwaIcon(img, 192);
+        const icon512 = renderSquarePwaIcon(img, 512);
+        if (favLink) favLink.setAttribute("href", icon192);
+        if (appleLink) appleLink.setAttribute("href", icon192);
+
+        const appName = cleanName || getPlatformConfig().PlatformName;
+        const manifestObj = {
+          name: appName,
+          short_name: appName.slice(0, 12),
+          start_url: window.location.href.split("#")[0],
+          display: "standalone",
+          orientation: "portrait-primary",
+          background_color: "#0F172A",
+          theme_color: document.body.getAttribute("data-mode") === "NonGST" ? "#047857" : "#1D4ED8",
+          icons: [
+            { src: icon192, sizes: "192x192", type: "image/png", purpose: "any" },
+            { src: icon512, sizes: "512x512", type: "image/png", purpose: "any maskable" }
+          ]
+        };
+
+        if (activeManifestBlobUrl) {
+          URL.revokeObjectURL(activeManifestBlobUrl);
+          activeManifestBlobUrl = null;
+        }
+        const blob = new Blob([JSON.stringify(manifestObj)], { type: "application/manifest+json" });
+        activeManifestBlobUrl = URL.createObjectURL(blob);
+        if (manifestLink) manifestLink.setAttribute("href", activeManifestBlobUrl);
+      } catch (_e) {
+        // Keep safe defaults if cross-origin canvas tainting occurs
+      }
+    };
+    img.onerror = () => {
+      if (favLink) favLink.setAttribute("href", "./icon-192.png");
+      if (appleLink) appleLink.setAttribute("href", "./icon-192.png");
+      if (manifestLink) manifestLink.setAttribute("href", "./manifest.json");
+    };
+    img.src = cleanLogo;
   }
 
-  async function apiGetAll(mode) {
-    const url = `${API_URL}?mode=${encodeURIComponent(mode)}&action=getAll`;
-    const res = await fetch(url, { redirect: "follow" });
+  function persistUserShopLogo(logoDataURL, shopName) {
+    const u = getAuthUser();
+    if (!u) return;
+    const updated = {
+      ...u,
+      shopLogo: isValidLogoUrl(logoDataURL) ? String(logoDataURL).trim() : "",
+      ...(shopName ? { shopName: String(shopName).trim() } : {})
+    };
+    writeJsonLS(LS_USER, updated);
+    applyShopAppBranding(updated.shopName || (getAuthSub() || {}).shopName || "", updated.shopLogo);
+  }
+
+  function computeDaysLeft(expiryISO, serverDaysLeft) {
+    if (serverDaysLeft !== undefined && serverDaysLeft !== null && serverDaysLeft !== "") {
+      const n = Number(serverDaysLeft);
+      if (Number.isFinite(n)) return Math.floor(n);
+    }
+    if (!expiryISO) return null;
+    const parts = expiryISO.split("-").map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+    const exp = new Date(parts[0], parts[1] - 1, parts[2]);
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.round((exp.getTime() - today.getTime()) / 86400000);
+  }
+
+  function normalizeAuthSub(raw, userFallback) {
+    const existing = getAuthSub() || {};
+    const src = raw && typeof raw === "object" ? raw : existing;
+    const expiryDate = parseDateISO(src.expiryDate || src.ExpiryDate || src.validTill || src.ValidTill || "");
+    const daysLeft = computeDaysLeft(expiryDate, src.daysLeft ?? src.DaysLeft);
+    const status = String(src.status || src.Status || (daysLeft !== null && daysLeft < 0 ? "Expired" : "Active")).trim();
+    return {
+      shopId: String(src.shopId || src.ShopID || (userFallback && userFallback.shopId) || "").trim(),
+      shopName: String(src.shopName || src.ShopName || (userFallback && userFallback.shopName) || "").trim(),
+      planName: String(src.planName || src.PlanName || "Free Trial").trim(),
+      expiryDate,
+      daysLeft,
+      status,
+      isExpired: status.toLowerCase() === "expired" || (daysLeft !== null && daysLeft < 0),
+      isBlocked: status.toLowerCase() === "blocked" || status.toLowerCase() === "suspended"
+    };
+  }
+
+  function isAdminUser(user) {
+    const u = user || getAuthUser();
+    return Boolean(u && String(u.role || "").toLowerCase() === "admin");
+  }
+
+  function saveAuthSession({ token, user, sub, platformConfig }) {
+    if (token) localStorage.setItem(LS_TOKEN, String(token).trim());
+    const normUser = user ? normalizeAuthUser(user, (getAuthUser() || {}).username) : getAuthUser();
+    if (normUser) writeJsonLS(LS_USER, normUser);
+    if (sub) writeJsonLS(LS_SUB, normalizeAuthSub(sub, normUser));
+    if (platformConfig) setPlatformConfig(platformConfig);
+  }
+
+  function clearAuthSession() {
+    localStorage.removeItem(LS_TOKEN);
+    localStorage.removeItem(LS_USER);
+    localStorage.removeItem(LS_SUB);
+    ws.activeMode = null;
+    ws.parties = [];
+    ws.bills = [];
+    ws.payments = [];
+    ws.settings = {};
+    ws.hasLoadedOnce = false;
+  }
+
+  function applyPlatformConfigToUI(cfg = getPlatformConfig()) {
+    document.querySelectorAll("[data-platform-name]").forEach((el) => {
+      el.textContent = cfg.PlatformName;
+    });
+    document.querySelectorAll("[data-trial-days]").forEach((el) => {
+      el.textContent = String(cfg.TrialDays);
+    });
+    document.querySelectorAll("[data-monthly-price]").forEach((el) => {
+      el.textContent = Number(cfg.MonthlyPrice).toLocaleString("en-IN");
+    });
+    document.querySelectorAll("[data-yearly-price]").forEach((el) => {
+      el.textContent = Number(cfg.YearlyPrice).toLocaleString("en-IN");
+    });
+
+    const pageTitle = $("page-title");
+    if (pageTitle) pageTitle.textContent = `${cfg.PlatformName} — GST & Non-GST Cloud Billing`;
+    const metaTitle = $("meta-app-title");
+    if (metaTitle) metaTitle.setAttribute("content", cfg.PlatformName);
+    const fy = $("footer-year");
+    if (fy) fy.textContent = String(new Date().getFullYear());
+
+    const savings = Math.max(0, Number(cfg.MonthlyPrice) * 12 - Number(cfg.YearlyPrice));
+    const savingsEl = $("landing-yearly-savings");
+    if (savingsEl) {
+      savingsEl.textContent =
+        savings > 0 ? `Save ₹${savings.toLocaleString("en-IN")}/yr vs Monthly` : "12 Months Best Value Plan";
+    }
+    const renewHint = $("renewal-yearly-hint");
+    if (renewHint) {
+      renewHint.textContent =
+        savings > 0 ? `365 days · Save ₹${savings.toLocaleString("en-IN")}/yr` : "365 days full access";
+    }
+
+    const supportLink = $("landing-support-link");
+    if (supportLink) {
+      if (cfg.OwnerWhatsApp) {
+        supportLink.href = buildWhatsAppUrl(
+          cfg.OwnerWhatsApp,
+          `Hello, I have a question about ${cfg.PlatformName}.`
+        );
+        supportLink.classList.remove("hidden");
+      } else {
+        supportLink.classList.add("hidden");
+      }
+    }
+  }
+
+  /* ---------------------------------------------------------
+     SCREEN SWITCHER
+     --------------------------------------------------------- */
+  const SCREEN_IDS = [
+    "landing-screen",
+    "blocked-screen",
+    "renewal-screen",
+    "launcher-screen",
+    "admin-screen",
+    "app-shell"
+  ];
+
+  function getActiveScreenId() {
+    for (const id of SCREEN_IDS) {
+      const el = $(id);
+      if (el && !el.classList.contains("hidden")) return id;
+    }
+    return "landing-screen";
+  }
+
+  function showScreen(targetId) {
+    SCREEN_IDS.forEach((id) => {
+      const el = $(id);
+      if (el) el.classList.toggle("hidden", id !== targetId);
+    });
+
+    const themeMeta = $("meta-theme-color");
+    if (targetId === "app-shell" && ws.activeMode === "GST") {
+      document.body.setAttribute("data-mode", "GST");
+      if (themeMeta) themeMeta.setAttribute("content", "#1D4ED8");
+    } else if (targetId === "app-shell" && ws.activeMode === "NonGST") {
+      document.body.setAttribute("data-mode", "NonGST");
+      if (themeMeta) themeMeta.setAttribute("content", "#047857");
+    } else {
+      document.body.setAttribute("data-mode", "");
+      if (themeMeta) themeMeta.setAttribute("content", "#0F172A");
+    }
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  /* ---------------------------------------------------------
+     GLOBAL API CLIENT & 3-STATE LOCK HANDLER
+     --------------------------------------------------------- */
+  function makeLockError(kind, msg) {
+    const err = new Error(msg || kind);
+    err.isAuthLock = true;
+    err.isUnauthorized = kind === "unauthorized";
+    err.lockKind = kind;
+    return err;
+  }
+
+  function handleAuthLock(json) {
+    if (!json || typeof json !== "object") return false;
+    const status = String(json.status || "").toLowerCase();
+
+    if (status === "unauthorized") {
+      setModalLocked(false);
+      closeModal(true);
+      clearAuthSession();
+      showScreen("landing-screen");
+      showToast(json.message || "Session expired. Please login again.", "warning");
+      return true;
+    }
+
+    if (status === "blocked") {
+      setModalLocked(false);
+      closeModal(true);
+      const sub = json.subscription || json.sub || json.authSub;
+      if (sub) writeJsonLS(LS_SUB, normalizeAuthSub(sub, getAuthUser()));
+      showBlockedScreen(json.message);
+      return true;
+    }
+
+    if (status === "expired") {
+      if (isAdminUser()) return false;
+      setModalLocked(false);
+      closeModal(true);
+      const sub = json.subscription || json.sub || json.authSub || { status: "Expired" };
+      writeJsonLS(LS_SUB, normalizeAuthSub({ ...sub, status: "Expired" }, getAuthUser()));
+      openRenewalScreen({ isLocked: true, message: json.message });
+      return true;
+    }
+
+    return false;
+  }
+
+  async function parseApiResponse(res) {
+    if (res.status === 401) {
+      return { status: "unauthorized", message: "Session expired. Please login again." };
+    }
     if (!res.ok) {
-      throw new Error(`Sync failed (HTTP ${res.status}).`);
+      throw new Error(`Server error (HTTP ${res.status}).`);
     }
     const text = await res.text();
-    let json;
     try {
-      json = JSON.parse(text);
+      return JSON.parse(text);
     } catch (_e) {
-      throw new Error("Invalid response received from Google Sheets backend.");
+      throw new Error("Unexpected response from Google Sheets backend.");
     }
-    if (!json || json.status !== "success") {
-      throw new Error((json && (json.message || json.error)) || "Failed to load data.");
-    }
-    return json;
   }
 
-  async function apiPost(action, data) {
-    const mode = state.activeMode;
-    if (!mode) throw new Error("No active billing software selected.");
-
+  async function rawPost(payload) {
     const res = await fetch(API_URL, {
       method: "POST",
       redirect: "follow",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ mode, action, data })
+      body: JSON.stringify(payload)
     });
-    if (!res.ok) {
-      throw new Error(`Request failed (HTTP ${res.status}).`);
+    return parseApiResponse(res);
+  }
+
+  async function apiGet(params = {}, { requiresAuth = true } = {}) {
+    const token = getAuthToken();
+    if (requiresAuth && !token) {
+      handleAuthLock({ status: "unauthorized", message: "Please login to continue." });
+      throw makeLockError("unauthorized");
     }
-    const text = await res.text();
-    let json;
-    try {
-      json = JSON.parse(text);
-    } catch (_e) {
-      throw new Error("Unexpected response from Google Sheets backend.");
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+    });
+    if (requiresAuth && token) qs.set("token", token);
+
+    const res = await fetch(`${API_URL}?${qs.toString()}`, { redirect: "follow" });
+    const json = await parseApiResponse(res);
+    if (requiresAuth && handleAuthLock(json)) {
+      throw makeLockError(json.status, json.message);
+    }
+    if (!json || json.status !== "success") {
+      throw new Error((json && (json.message || json.error)) || "Request failed.");
+    }
+    return json;
+  }
+
+  async function apiPost(action, data = {}, extra = {}) {
+    const token = getAuthToken();
+    if (!token) {
+      handleAuthLock({ status: "unauthorized", message: "Please login to continue." });
+      throw makeLockError("unauthorized");
+    }
+    const payload = { token, action, data, ...extra };
+    const json = await rawPost(payload);
+    if (handleAuthLock(json)) {
+      throw makeLockError(json.status, json.message);
     }
     if (!json || json.status !== "success") {
       throw new Error((json && (json.message || json.error)) || "Operation failed.");
@@ -536,114 +776,1006 @@
     return json;
   }
 
-  async function syncData({ silent = false } = {}) {
-    const requestedMode = state.activeMode;
-    if (!requestedMode) return null;
-
-    state.isLoading = true;
-    state.syncError = null;
-    dom.btnSync.classList.add("spinning");
-    dom.btnSync.disabled = true;
-
-    if (!state.hasLoadedOnce) {
-      renderActiveView();
-    } else if (!silent) {
-      setSyncBanner("Syncing with Google Sheets…", false, false);
-    }
-
+  async function fetchPublicConfig() {
     try {
-      const json = await apiGetAll(requestedMode);
-      // Guard against user switching software mid-flight!
-      if (state.activeMode !== requestedMode) return null;
-
-      applyFetchedData(json, Date.now());
-      saveCache(requestedMode, {
-        settings: state.settings,
-        parties: state.parties,
-        bills: state.bills,
-        payments: state.payments
-      });
-      setSyncBanner("");
-      if (!silent) showToast(`${requestedMode === "GST" ? "GST" : "Non-GST"} data synced!`, "success");
-      return json;
-    } catch (err) {
-      if (state.activeMode !== requestedMode) return null;
-      state.syncError = err.message || "Unable to connect to Google Sheets.";
-      const suffix = state.hasLoadedOnce ? " Showing cached data." : "";
-      setSyncBanner(state.syncError + suffix, true, true);
-      if (!silent) showToast(state.syncError, "error");
-      return null;
-    } finally {
-      if (state.activeMode === requestedMode) {
-        state.isLoading = false;
-        dom.btnSync.classList.remove("spinning");
-        dom.btnSync.disabled = false;
-        renderActiveView();
+      const json = await apiGet({ action: "publicConfig" }, { requiresAuth: false });
+      if (json && json.platformConfig) {
+        setPlatformConfig(json.platformConfig);
       }
+    } catch (_err) {
+      // Keep cached or default config silently when offline
+      applyPlatformConfigToUI(getPlatformConfig());
     }
   }
 
   /* ---------------------------------------------------------
-     OUTSTANDING CALCULATION (STRICTLY NO DOUBLE COUNTING)
-     OpeningBalance + Sum(Bills.GrandTotal) - Sum(Payments.Amount)
+     MODAL SYSTEM
      --------------------------------------------------------- */
-  function getPartyLedger(partyId) {
-    const id = normId(partyId);
-    const party = state.parties.find((p) => p.PartyID === id);
-    const openingBalance = party ? toNum(party.OpeningBalance) : 0;
+  function openModal({ title, bodyHtml, onClose = null }) {
+    modalOnClose = onClose;
+    $("modal-title").textContent = title || "";
+    const body = $("modal-body");
+    body.innerHTML = bodyHtml || "";
+    $("modal-overlay").classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    return body;
+  }
 
-    const partyBills = state.bills.filter((b) => b.PartyID === id);
-    const partyPayments = state.payments.filter((pay) => pay.PartyID === id);
+  function setModalLocked(locked) {
+    modalLocked = Boolean(locked);
+    const closeBtn = $("modal-close");
+    if (closeBtn) closeBtn.disabled = modalLocked;
+  }
 
-    const totalBilled = round2(partyBills.reduce((acc, b) => acc + toNum(b.GrandTotal), 0));
-    const totalPaid = round2(partyPayments.reduce((acc, p) => acc + toNum(p.Amount), 0));
+  function closeModal(force = false) {
+    if (modalLocked && !force) return;
+    modalLocked = false;
+    const closeBtn = $("modal-close");
+    if (closeBtn) closeBtn.disabled = false;
+    $("modal-overlay").classList.add("hidden");
+    $("modal-body").innerHTML = "";
+    document.body.style.overflow = "";
+    if (typeof modalOnClose === "function") {
+      const cb = modalOnClose;
+      modalOnClose = null;
+      cb();
+    }
+  }
+
+  function confirmDialog({ title, message, confirmLabel = "Confirm", danger = false }) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const body = openModal({
+        title,
+        bodyHtml: `
+          <p style="margin:0 0 16px;color:#334155;font-size:14.5px;">${esc(message)}</p>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="cd-cancel">Cancel</button>
+            <button type="button" class="btn ${danger ? "btn-danger" : "btn-primary"}" id="cd-ok">${esc(confirmLabel)}</button>
+          </div>
+        `,
+        onClose: () => done(false)
+      });
+      body.querySelector("#cd-cancel").addEventListener("click", () => {
+        done(false);
+        closeModal(true);
+      });
+      body.querySelector("#cd-ok").addEventListener("click", () => {
+        done(true);
+        closeModal(true);
+      });
+    });
+  }
+
+  /* ---------------------------------------------------------
+     PWA INSTALL HANDLER
+     --------------------------------------------------------- */
+  function openInstallAppModal() {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      deferredInstallPrompt.userChoice
+        .then((choice) => {
+          if (choice && choice.outcome === "accepted") {
+            showToast("App installed on your device!", "success");
+          }
+          deferredInstallPrompt = null;
+        })
+        .catch(() => {});
+      return;
+    }
+
+    const cfg = getPlatformConfig();
+    const body = openModal({
+      title: `Install ${cfg.PlatformName}`,
+      bodyHtml: `
+        <div class="install-steps">
+          <div class="install-step-box">
+            <strong>Android (Chrome / Edge)</strong>
+            1. Tap the <strong>3-dot menu (⋮)</strong> in the top-right corner.<br/>
+            2. Tap <strong>"Install app"</strong> or <strong>"Add to Home screen"</strong>.
+          </div>
+          <div class="install-step-box">
+            <strong>iPhone / iPad (Safari)</strong>
+            1. Tap the <strong>Share icon</strong> at the bottom of Safari.<br/>
+            2. Scroll down and tap <strong>"Add to Home Screen"</strong> &rarr; <strong>Add</strong>.
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-primary" id="inst-ok">Got it</button>
+          </div>
+        </div>
+      `
+    });
+    body.querySelector("#inst-ok").addEventListener("click", () => closeModal(true));
+  }
+
+  /* ---------------------------------------------------------
+     ACCOUNT BLOCKED & RENEWAL LOCK SCREENS
+     --------------------------------------------------------- */
+  function showBlockedScreen(customMsg) {
+    const user = getAuthUser() || {};
+    const sub = getAuthSub() || {};
+    const cfg = getPlatformConfig();
+
+    const msgEl = $("blocked-message");
+    if (msgEl) {
+      msgEl.textContent =
+        customMsg ||
+        "Your shop account has been blocked by the platform administrator. Please contact support to restore access.";
+    }
+
+    const meta = $("blocked-shop-meta");
+    if (meta) {
+      meta.innerHTML = `
+        <div><strong>Shop:</strong> ${esc(sub.shopName || user.shopName || "—")}</div>
+        <div><strong>Shop ID:</strong> ${esc(sub.shopId || user.shopId || "—")}</div>
+        <div><strong>Username:</strong> ${esc(user.username || "—")}</div>
+      `;
+    }
+
+    const waBtn = $("blocked-whatsapp-btn");
+    if (waBtn) {
+      const text = `Hello ${cfg.PlatformName} Support, my shop account is blocked. Please help reactivate it.\nShop: ${sub.shopName || user.shopName || "-"}\nShop ID: ${sub.shopId || user.shopId || "-"}\nUsername: ${user.username || "-"}`;
+      waBtn.href = buildWhatsAppUrl(cfg.OwnerWhatsApp, text);
+    }
+    showScreen("blocked-screen");
+  }
+
+  function renderRenewalQrAndLinks() {
+    const cfg = getPlatformConfig();
+    const user = getAuthUser() || {};
+    const sub = getAuthSub() || {};
+    const isYearly = renewalState.selectedPlan === "yearly";
+    const selectedPrice = isYearly ? cfg.YearlyPrice : cfg.MonthlyPrice;
+    const selectedLabel = isYearly ? "Yearly Plan (365 Days)" : "Monthly Plan (30 Days)";
+    const shopId = sub.shopId || user.shopId || "SHOP";
+    const shopName = sub.shopName || user.shopName || "My Shop";
+
+    $("plan-card-monthly").classList.toggle("selected", !isYearly);
+    $("plan-card-yearly").classList.toggle("selected", isYearly);
+    $("renewal-qr-amount").textContent = `₹${Number(selectedPrice).toLocaleString("en-IN")}`;
+    $("renewal-payee-name").textContent = cfg.OwnerPayeeName || cfg.PlatformName;
+    $("renewal-upi-id").textContent = cfg.OwnerUPI || "Not configured";
+
+    const upiUri = window.BillingPDF
+      ? window.BillingPDF.buildUpiUri(cfg.OwnerUPI, cfg.OwnerPayeeName || cfg.PlatformName, selectedPrice, `Renewal-${shopId}`)
+      : `upi://pay?pa=${encodeURIComponent(cfg.OwnerUPI)}&pn=${encodeURIComponent(cfg.OwnerPayeeName || cfg.PlatformName)}&am=${selectedPrice}&cu=INR&tn=Renewal-${encodeURIComponent(shopId)}`;
+
+    const openUpiBtn = $("renewal-open-upi-btn");
+    if (openUpiBtn) {
+      openUpiBtn.href = upiUri || "#";
+      openUpiBtn.classList.toggle("hidden", !cfg.OwnerUPI);
+    }
+
+    const qrBox = $("renewal-qr-box");
+    if (qrBox) {
+      qrBox.innerHTML = "";
+      if (!cfg.OwnerUPI) {
+        qrBox.innerHTML = `<div class="qr-loading">Owner UPI ID not set yet. Contact support on WhatsApp.</div>`;
+      } else if (typeof window.QRCode === "function") {
+        try {
+          new window.QRCode(qrBox, {
+            text: upiUri,
+            width: 190,
+            height: 190,
+            colorDark: "#0F172A",
+            colorLight: "#FFFFFF",
+            correctLevel: window.QRCode.CorrectLevel.M
+          });
+        } catch (_e) {
+          qrBox.innerHTML = `<div class="qr-loading">Unable to render QR. Use Copy UPI ID below.</div>`;
+        }
+      } else {
+        qrBox.innerHTML = `<div class="qr-loading">QR library loading... Tap Copy UPI ID.</div>`;
+      }
+    }
+
+    const waText =
+      `Hello ${cfg.PlatformName}! I have paid ₹${selectedPrice} for renewal.\n\n` +
+      `Shop Name: ${shopName}\n` +
+      `Shop ID: ${shopId}\n` +
+      `Username: ${user.username || "-"}\n` +
+      `Selected Plan: ${selectedLabel}\n` +
+      `Current Expiry: ${sub.expiryDate ? fmtDate(sub.expiryDate) : "-"}\n\n` +
+      `Attaching payment screenshot below. Please activate my shop!`;
+    $("renewal-whatsapp-btn").href = buildWhatsAppUrl(cfg.OwnerWhatsApp, waText);
+  }
+
+  function openRenewalScreen({ isLocked = false, message = "" } = {}) {
+    const user = getAuthUser() || {};
+    const sub = getAuthSub() || {};
+    const currentScreen = getActiveScreenId();
+    if (currentScreen !== "renewal-screen" && currentScreen !== "blocked-screen" && currentScreen !== "landing-screen") {
+      renewalState.previousScreen = currentScreen;
+    }
+    renewalState.isLocked = Boolean(isLocked);
+
+    $("renewal-back-btn").classList.toggle("hidden", renewalState.isLocked);
+
+    const badge = $("renewal-status-badge");
+    const iconWrap = $("renewal-icon-wrap");
+    if (renewalState.isLocked || sub.isExpired) {
+      badge.className = "badge badge-expired";
+      badge.textContent = "Subscription Expired";
+      iconWrap.className = "lock-icon-circle lock-icon-red";
+      $("renewal-title").textContent = "Renew to Unlock Billing";
+      $("renewal-subtitle").textContent =
+        message ||
+        "Your trial or subscription plan has ended. Complete renewal below to restore GST & Non-GST billing access instantly.";
+    } else {
+      badge.className = sub.daysLeft !== null && sub.daysLeft <= 5 ? "badge badge-warning" : "badge badge-active";
+      badge.textContent =
+        sub.daysLeft !== null ? `${Math.max(0, sub.daysLeft)} days remaining` : sub.planName || "Active";
+      iconWrap.className = "lock-icon-circle lock-icon-amber";
+      $("renewal-title").textContent = "Renew or Upgrade Your Plan";
+      $("renewal-subtitle").textContent =
+        "Extend your subscription early so your shop billing never pauses. Extra days are added on top of your current plan.";
+    }
+
+    $("renewal-shop-name").textContent = sub.shopName || user.shopName || "My Shop";
+    $("renewal-shop-id").textContent = sub.shopId || user.shopId || "—";
+    $("renewal-plan-name").textContent = sub.planName || "Free Trial";
+    $("renewal-expiry-date").textContent = sub.expiryDate ? fmtDate(sub.expiryDate) : "—";
+
+    renderRenewalQrAndLinks();
+    showScreen("renewal-screen");
+  }
+
+  function updateSubscriptionBanners() {
+    const user = getAuthUser();
+    const sub = getAuthSub();
+    const launcherBanner = $("launcher-sub-banner");
+    const appBanner = $("app-sub-banner");
+    const launcherBadge = $("launcher-sub-badge");
+
+    if (!user || isAdminUser(user) || !sub) {
+      if (launcherBanner) launcherBanner.classList.add("hidden");
+      if (appBanner) appBanner.classList.add("hidden");
+      if (launcherBadge) {
+        if (isAdminUser(user)) {
+          launcherBadge.textContent = "Admin";
+          launcherBadge.className = "sub-pill";
+          launcherBadge.classList.remove("hidden");
+        } else {
+          launcherBadge.classList.add("hidden");
+        }
+      }
+      return;
+    }
+
+    const days = sub.daysLeft;
+    if (launcherBadge) {
+      launcherBadge.classList.remove("hidden");
+      if (sub.isExpired || (days !== null && days < 0)) {
+        launcherBadge.textContent = "Expired · Renew";
+        launcherBadge.className = "sub-pill danger";
+      } else if (days !== null && days === 0) {
+        launcherBadge.textContent = "Expires today";
+        launcherBadge.className = "sub-pill danger";
+      } else if (days !== null && days <= 5) {
+        launcherBadge.textContent = `${days} day${days === 1 ? "" : "s"} left`;
+        launcherBadge.className = "sub-pill warn";
+      } else if (days !== null) {
+        launcherBadge.textContent = `${days} days left`;
+        launcherBadge.className = "sub-pill";
+      } else {
+        launcherBadge.textContent = sub.planName || "Active";
+        launcherBadge.className = "sub-pill";
+      }
+    }
+
+    const shouldWarn = days !== null && days >= 0 && days <= 5;
+    const isUrgent = days !== null && days <= 1;
+    const text =
+      days === 0
+        ? `Your ${sub.planName || "plan"} expires today! Renew now to avoid interruption.`
+        : `${sub.planName || "Trial/Plan"} ends in ${days} day${days === 1 ? "" : "s"} — Renew Now`;
+
+    [launcherBanner, appBanner].forEach((bar) => {
+      if (!bar) return;
+      if (!shouldWarn) {
+        bar.classList.add("hidden");
+        bar.innerHTML = "";
+        return;
+      }
+      bar.className = `sub-banner${isUrgent ? " urgent" : ""}`;
+      bar.innerHTML = `
+        <span>${esc(text)}</span>
+        <button type="button" class="sub-banner-btn" data-open-renew>Renew Now</button>
+      `;
+      const btn = bar.querySelector("[data-open-renew]");
+      if (btn) btn.addEventListener("click", () => openRenewalScreen({ isLocked: false }));
+    });
+  }
+
+  /* ---------------------------------------------------------
+     LAUNCHER & AUTH FLOW
+     --------------------------------------------------------- */
+  function showLauncher() {
+    const user = getAuthUser();
+    const sub = getAuthSub();
+    if (!user || !getAuthToken()) {
+      showScreen("landing-screen");
+      return;
+    }
+
+    if (!isAdminUser(user) && sub) {
+      if (sub.isBlocked) {
+        showBlockedScreen();
+        return;
+      }
+      if (sub.isExpired) {
+        openRenewalScreen({ isLocked: true });
+        return;
+      }
+    }
+
+    ws.activeMode = null;
+    const shopName = (sub && sub.shopName) || user.shopName || "My Shop";
+    $("launcher-shop-name").textContent = shopName;
+    $("launcher-user-meta").textContent = `${user.ownerName || user.username || "Owner"}${user.role ? ` · ${user.role}` : ""}`;
+    $("launcher-shop-id-pill").textContent = (sub && sub.shopId) || user.shopId ? `Shop ID: ${(sub && sub.shopId) || user.shopId}` : "";
+    $("btn-open-admin").classList.toggle("hidden", !isAdminUser(user));
+    applyShopAppBranding(shopName, user.shopLogo || "");
+    updateSubscriptionBanners();
+    showScreen("launcher-screen");
+  }
+
+  function routeAfterAuth(json, fallbackUsername = "") {
+    const token = String(json.token || (json.data && json.data.token) || getAuthToken() || "").trim();
+    const userObj = json.user || (json.data && json.data.user) || { username: fallbackUsername };
+    const subObj = json.subscription || json.sub || json.authSub || (json.data && (json.data.subscription || json.data.sub)) || null;
+    const pCfg = json.platformConfig || (json.data && json.data.platformConfig) || null;
+
+    saveAuthSession({
+      token,
+      user: userObj,
+      sub: subObj,
+      platformConfig: pCfg
+    });
+
+    const user = getAuthUser();
+    const sub = getAuthSub();
+
+    if (sub && sub.isBlocked && !isAdminUser(user)) {
+      showBlockedScreen(json.message);
+      return;
+    }
+    if (sub && sub.isExpired && !isAdminUser(user)) {
+      openRenewalScreen({ isLocked: true, message: json.message });
+      return;
+    }
+
+    showLauncher();
+  }
+
+  async function verifySession({ showFeedback = false, triggerBtn = null } = {}) {
+    const token = getAuthToken();
+    if (!token) {
+      showScreen("landing-screen");
+      return;
+    }
+
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.dataset.origText = triggerBtn.textContent;
+      triggerBtn.innerHTML = `<span class="spinner"></span> Checking status...`;
+    }
+
+    try {
+      const json = await rawPost({ action: "verifySession", token });
+      if (handleAuthLock(json)) return;
+
+      if (json && json.status === "success") {
+        routeAfterAuth(json);
+        if (showFeedback) {
+          const sub = getAuthSub();
+          if (sub && sub.isExpired && !isAdminUser()) {
+            showToast("Subscription is still expired. Please contact owner on WhatsApp after paying.", "warning");
+          } else {
+            showToast("Account verified & active!", "success");
+          }
+        }
+      } else if (showFeedback) {
+        showToast((json && (json.message || json.error)) || "Unable to verify session.", "error");
+      }
+    } catch (_err) {
+      // Offline/network hiccup: preserve local session unless explicitly locked
+      if (showFeedback) {
+        showToast("Network error. Please check internet connection and try again.", "error");
+      }
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = triggerBtn.dataset.origText || "Refresh Status";
+      }
+    }
+  }
+
+  function switchAuthTab(tab) {
+    const isSignup = tab === "signup";
+    $("tab-btn-login").classList.toggle("active", !isSignup);
+    $("tab-btn-login").setAttribute("aria-selected", String(!isSignup));
+    $("tab-btn-signup").classList.toggle("active", isSignup);
+    $("tab-btn-signup").setAttribute("aria-selected", String(isSignup));
+    $("login-form").classList.toggle("hidden", isSignup);
+    $("signup-form").classList.toggle("hidden", !isSignup);
+  }
+
+  async function handleLoginSubmit(e) {
+    e.preventDefault();
+    const errEl = $("login-error");
+    errEl.classList.add("hidden");
+
+    const username = $("login-username").value.trim();
+    const password = $("login-password").value;
+    if (!username || !password) {
+      errEl.textContent = "Please enter your username/mobile number and password.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    const btn = $("login-submit");
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner"></span> Signing in...`;
+
+    try {
+      const json = await rawPost({
+        action: "login",
+        data: { username, password }
+      });
+
+      if (!json) throw new Error("Empty response from server.");
+
+      if (json.status === "blocked") {
+        const sub = json.subscription || json.sub || { shopName: username };
+        const user = json.user || { username };
+        saveAuthSession({ token: json.token || "", user, sub, platformConfig: json.platformConfig });
+        showBlockedScreen(json.message);
+        return;
+      }
+
+      if (json.status === "expired") {
+        if (!json.token) {
+          errEl.textContent = json.message || "Subscription expired. Please contact owner.";
+          errEl.classList.remove("hidden");
+          return;
+        }
+        routeAfterAuth({ ...json, subscription: { ...(json.subscription || json.sub || {}), status: "Expired" } }, username);
+        return;
+      }
+
+      if (json.status !== "success") {
+        errEl.textContent = json.message || json.error || "Invalid username or password.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      const token = String(json.token || (json.data && json.data.token) || "").trim();
+      if (!token) {
+        errEl.textContent = "Login succeeded but no session token was returned.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      $("login-password").value = "";
+      routeAfterAuth(json, username);
+      showToast(`Welcome, ${(getAuthUser() || {}).ownerName || username}!`, "success");
+    } catch (err) {
+      errEl.textContent = (err && err.message) || "Unable to connect. Please try again.";
+      errEl.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Sign In to Workspace";
+    }
+  }
+
+  async function handleSignupSubmit(e) {
+    e.preventDefault();
+    const errEl = $("signup-error");
+    const progEl = $("signup-progress");
+    errEl.classList.add("hidden");
+
+    const shopName = $("su-shop-name").value.trim();
+    const ownerName = $("su-owner-name").value.trim();
+    const phone = $("su-phone").value.replace(/\D/g, "");
+    const username = $("su-username").value.toLowerCase().replace(/\s+/g, "").trim();
+    const password = $("su-password").value;
+
+    $("su-phone").value = phone;
+    $("su-username").value = username;
+
+    if (!shopName || !ownerName) {
+      errEl.textContent = "Shop Name and Owner Name are required.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    if (!/^\d{10}$/.test(phone)) {
+      errEl.textContent = "Please enter a valid 10-digit mobile number.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    if (!/^[a-z0-9._-]{3,30}$/.test(username)) {
+      errEl.textContent = "Username must be 3–30 lowercase letters, numbers, dot, dash, or underscore (no spaces).";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    if (password.length < 6) {
+      errEl.textContent = "Password must be at least 6 characters.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    const btn = $("signup-submit");
+    btn.disabled = true;
+    progEl.classList.remove("hidden");
+    btn.innerHTML = `<span class="spinner"></span> Creating Your Shop...`;
+
+    try {
+      const json = await rawPost({
+        action: "signup",
+        data: { shopName, ownerName, phone, username, password }
+      });
+
+      if (!json || json.status !== "success") {
+        errEl.textContent = (json && (json.message || json.error)) || "Could not create shop. Please try again.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      const token = String(json.token || (json.data && json.data.token) || "").trim();
+      if (!token) {
+        errEl.textContent = "Shop created! Please switch to Login tab to sign in.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      $("signup-form").reset();
+      routeAfterAuth(json, username);
+      showToast(`🎉 Welcome! ${shopName} workspace is ready.`, "success");
+    } catch (err) {
+      errEl.textContent = (err && err.message) || "Network error during signup. Please try again.";
+      errEl.classList.remove("hidden");
+    } finally {
+      progEl.classList.add("hidden");
+      btn.disabled = false;
+      btn.textContent = "Start Free Trial";
+    }
+  }
+
+  function handleLogout() {
+    clearAuthSession();
+    applyShopAppBranding("", "");
+    applyPlatformConfigToUI(getPlatformConfig());
+    showScreen("landing-screen");
+    showToast("Logged out successfully.", "info");
+  }
+
+  function openChangePasswordModal() {
+    const body = openModal({
+      title: "Change Password",
+      bodyHtml: `
+        <form id="chg-pwd-form" class="form-grid" novalidate>
+          <div class="form-field">
+            <label for="cp-old">Current Password *</label>
+            <div class="pwd-wrap">
+              <input id="cp-old" type="password" class="input input-pwd" autocomplete="current-password" required />
+              <button type="button" class="pwd-toggle" data-toggle-pwd="cp-old" aria-label="Show password" aria-pressed="false">${getEyeIconHtml(false)}</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="cp-new">New Password * <span class="label-hint">(min 6 chars)</span></label>
+            <div class="pwd-wrap">
+              <input id="cp-new" type="password" class="input input-pwd" autocomplete="new-password" required />
+              <button type="button" class="pwd-toggle" data-toggle-pwd="cp-new" aria-label="Show password" aria-pressed="false">${getEyeIconHtml(false)}</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="cp-confirm">Confirm New Password *</label>
+            <div class="pwd-wrap">
+              <input id="cp-confirm" type="password" class="input input-pwd" autocomplete="new-password" required />
+              <button type="button" class="pwd-toggle" data-toggle-pwd="cp-confirm" aria-label="Show password" aria-pressed="false">${getEyeIconHtml(false)}</button>
+            </div>
+          </div>
+          <div id="cp-err" class="form-alert form-alert-error hidden"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="cp-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="cp-save">Update Password</button>
+          </div>
+        </form>
+      `
+    });
+
+    body.querySelector("#cp-cancel").addEventListener("click", () => closeModal(false));
+    body.querySelector("#chg-pwd-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = body.querySelector("#cp-err");
+      errEl.classList.add("hidden");
+
+      const oldPassword = body.querySelector("#cp-old").value;
+      const newPassword = body.querySelector("#cp-new").value;
+      const confirmPassword = body.querySelector("#cp-confirm").value;
+
+      if (!oldPassword || !newPassword) {
+        errEl.textContent = "Please fill in all password fields.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      if (newPassword.length < 6) {
+        errEl.textContent = "New password must be at least 6 characters.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        errEl.textContent = "New passwords do not match.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      const btn = body.querySelector("#cp-save");
+      btn.disabled = true;
+      setModalLocked(true);
+      btn.innerHTML = `<span class="spinner"></span> Updating...`;
+
+      try {
+        const res = await apiPost("changePassword", { oldPassword, newPassword });
+        if (res.token) localStorage.setItem(LS_TOKEN, String(res.token).trim());
+        setModalLocked(false);
+        closeModal(true);
+        showToast("Password updated successfully!", "success");
+      } catch (err) {
+        setModalLocked(false);
+        if (err && err.isAuthLock) return;
+        errEl.textContent = (err && err.message) || "Failed to update password.";
+        errEl.classList.remove("hidden");
+        btn.disabled = false;
+        btn.textContent = "Update Password";
+      }
+    });
+  }
+
+  /* ---------------------------------------------------------
+     WORKSPACE DATA SYNC & NORMALIZATION (ISOLATED PER SHOP + MODE)
+     --------------------------------------------------------- */
+  function isGSTMode() {
+    return ws.activeMode === "GST";
+  }
+
+  function getCacheKey(mode) {
+    const user = getAuthUser() || {};
+    const sub = getAuthSub() || {};
+    const shopId = sub.shopId || user.shopId || user.username || "default";
+    return `${CACHE_PREFIX}${shopId}_${mode}`;
+  }
+
+  function normalizeParty(raw) {
+    const gst = isGSTMode();
+    return {
+      PartyID: normId(raw.PartyID || raw.partyId || raw.id),
+      Name: String(raw.Name || raw.name || "").trim(),
+      Phone: String(raw.Phone || raw.phone || "").trim(),
+      Address: String(raw.Address || raw.address || "").trim(),
+      OpeningBalance: cleanZero(raw.OpeningBalance ?? raw.openingBalance ?? 0),
+      GSTIN: gst ? String(raw.GSTIN || raw.gstin || "").trim().toUpperCase() : "",
+      State: gst ? String(raw.State || raw.state || "").trim() : "",
+      StateCode: gst ? resolveStateCode(raw.StateCode || raw.stateCode, raw.State || raw.state) : ""
+    };
+  }
+
+  function normalizeBill(raw) {
+    let items = [];
+    if (Array.isArray(raw.ItemsJSON)) {
+      items = raw.ItemsJSON;
+    } else if (typeof raw.ItemsJSON === "string" && raw.ItemsJSON.trim()) {
+      try {
+        const parsed = JSON.parse(raw.ItemsJSON);
+        if (Array.isArray(parsed)) items = parsed;
+      } catch (_e) {}
+    } else if (Array.isArray(raw.items)) {
+      items = raw.items;
+    }
+    return {
+      BillID: normId(raw.BillID || raw.billId || raw.BillNo),
+      BillNo: String(raw.BillNo || raw.billNo || "").trim(),
+      BillDate: parseDateISO(raw.BillDate || raw.billDate) || getTodayISO(),
+      PartyID: normId(raw.PartyID || raw.partyId),
+      PartyName: String(raw.PartyName || raw.partyName || "").trim(),
+      PartyPhone: String(raw.PartyPhone || raw.partyPhone || "").trim(),
+      PartyGSTIN: isGSTMode() ? String(raw.PartyGSTIN || raw.partyGstin || "").trim() : "",
+      PartyState: isGSTMode() ? String(raw.PartyState || raw.partyState || "").trim() : "",
+      ItemsJSON: items,
+      ExtraJSON:
+        typeof raw.ExtraJSON === "string"
+          ? raw.ExtraJSON
+          : raw.ExtraJSON && typeof raw.ExtraJSON === "object"
+          ? JSON.stringify(raw.ExtraJSON)
+          : typeof raw.extraJSON === "string"
+          ? raw.extraJSON
+          : "",
+      TotalDiscount: cleanZero(raw.TotalDiscount ?? raw.totalDiscount ?? raw.Discount ?? raw.discount ?? 0),
+      SubTotal: cleanZero(raw.SubTotal ?? raw.subTotal ?? 0),
+      Discount: cleanZero(raw.Discount ?? raw.discount ?? 0),
+      TaxableAmount: cleanZero(raw.TaxableAmount ?? raw.taxableAmount ?? 0),
+      CGST: cleanZero(raw.CGST ?? raw.cgst ?? 0),
+      SGST: cleanZero(raw.SGST ?? raw.sgst ?? 0),
+      IGST: cleanZero(raw.IGST ?? raw.igst ?? 0),
+      RoundOff: cleanZero(raw.RoundOff ?? raw.roundOff ?? 0),
+      GrandTotal: cleanZero(raw.GrandTotal ?? raw.grandTotal ?? 0),
+      PaidAtCreation: cleanZero(raw.PaidAtCreation ?? raw.paidAtCreation ?? 0),
+      PaymentMode: String(raw.PaymentMode || raw.paymentMode || "").trim(),
+      Status: String(raw.Status || raw.status || "Unpaid").trim(),
+      Notes: String(raw.Notes || raw.notes || "").trim()
+    };
+  }
+
+  function normalizePayment(raw) {
+    return {
+      PaymentID: normId(raw.PaymentID || raw.paymentId || raw.id),
+      PaymentDate: parseDateISO(raw.PaymentDate || raw.paymentDate) || getTodayISO(),
+      PartyID: normId(raw.PartyID || raw.partyId),
+      PartyName: String(raw.PartyName || raw.partyName || "").trim(),
+      Amount: cleanZero(raw.Amount ?? raw.amount ?? 0),
+      Mode: String(raw.Mode || raw.mode || "Cash").trim(),
+      ReferenceBillNo: String(raw.ReferenceBillNo || raw.referenceBillNo || "").trim(),
+      Note: String(raw.Note || raw.note || "").trim()
+    };
+  }
+
+  function setSyncBanner(msg, isError = false, isSuccess = false) {
+    const el = $("sync-banner");
+    if (!el) return;
+    if (!msg) {
+      el.classList.add("hidden");
+      el.textContent = "";
+      return;
+    }
+    el.className = `sync-banner${isError ? " error" : isSuccess ? " success" : ""}`;
+    el.textContent = msg;
+  }
+
+  function hydrateWorkspaceFromCache(mode) {
+    const cached = readJsonLS(getCacheKey(mode), null);
+    if (!cached) return false;
+    ws.settings = cached.settings || {};
+    ws.parties = Array.isArray(cached.parties) ? cached.parties.map(normalizeParty) : [];
+    ws.bills = Array.isArray(cached.bills) ? cached.bills.map(normalizeBill) : [];
+    ws.payments = Array.isArray(cached.payments) ? cached.payments.map(normalizePayment) : [];
+    ws.hasLoadedOnce = true;
+    return true;
+  }
+
+  function persistWorkspaceCache() {
+    if (!ws.activeMode) return;
+    writeJsonLS(getCacheKey(ws.activeMode), {
+      settings: ws.settings,
+      parties: ws.parties,
+      bills: ws.bills,
+      payments: ws.payments,
+      savedAt: Date.now()
+    });
+  }
+
+  async function syncData({ silent = false } = {}) {
+    const reqMode = ws.activeMode;
+    if (!reqMode) return;
+
+    ws.isLoading = true;
+    ws.syncError = null;
+    const syncBtn = $("btn-sync");
+    if (syncBtn) {
+      syncBtn.classList.add("spinning");
+      syncBtn.disabled = true;
+    }
+    if (!ws.hasLoadedOnce) renderActiveView();
+    else if (!silent) setSyncBanner("Syncing with cloud sheet...");
+
+    try {
+      const json = await apiGet({ mode: reqMode, action: "getAll" });
+      if (ws.activeMode !== reqMode) return; // Switched workspace mid-flight
+
+      const data = json.data && typeof json.data === "object" ? json.data : json;
+      ws.settings = data.settings || json.settings || {};
+      ws.parties = (Array.isArray(data.parties) ? data.parties : []).map(normalizeParty);
+      ws.bills = (Array.isArray(data.bills) ? data.bills : []).map(normalizeBill);
+      ws.payments = (Array.isArray(data.payments) ? data.payments : []).map(normalizePayment);
+      ws.hasLoadedOnce = true;
+
+      if (json.subscription || json.sub) {
+        writeJsonLS(LS_SUB, normalizeAuthSub(json.subscription || json.sub, getAuthUser()));
+        updateSubscriptionBanners();
+      }
+      if (json.platformConfig || (data && data.platformConfig)) {
+        setPlatformConfig(json.platformConfig || data.platformConfig);
+      }
+
+      // Sync Shop Logo from settings into authUser & dynamic PWA branding
+      if (ws.settings && ws.settings.LogoDataURL !== undefined) {
+        persistUserShopLogo(ws.settings.LogoDataURL, ws.settings.BusinessName || "");
+      } else {
+        const u = getAuthUser();
+        applyShopAppBranding(
+          (ws.settings && ws.settings.BusinessName) || (u && u.shopName) || "",
+          (u && u.shopLogo) || ""
+        );
+      }
+
+      persistWorkspaceCache();
+      setSyncBanner("", false, false);
+      renderActiveView();
+      if (!silent) {
+        showToast("Synced successfully!", "success");
+      }
+    } catch (err) {
+      if (err && err.isAuthLock) return;
+      ws.syncError = (err && err.message) || "Sync failed.";
+      setSyncBanner(`Offline / Sync error: ${ws.syncError}`, true, false);
+      if (!ws.hasLoadedOnce) renderActiveView();
+    } finally {
+      ws.isLoading = false;
+      if (syncBtn) {
+        syncBtn.classList.remove("spinning");
+        syncBtn.disabled = false;
+      }
+    }
+  }
+
+  async function wsPost(action, data) {
+    if (!ws.activeMode) throw new Error("No workspace selected.");
+    return apiPost(action, data, { mode: ws.activeMode });
+  }
+
+  function enterWorkspace(mode) {
+    const user = getAuthUser();
+    const sub = getAuthSub();
+    if (!isAdminUser(user) && sub) {
+      if (sub.isBlocked) {
+        showBlockedScreen();
+        return;
+      }
+      if (sub.isExpired) {
+        openRenewalScreen({ isLocked: true });
+        return;
+      }
+    }
+
+    // Complete isolation on switch
+    ws.activeMode = mode === "GST" ? "GST" : "NonGST";
+    ws.currentTab = "dashboard";
+    ws.selectedPartyId = null;
+    ws.settings = {};
+    ws.parties = [];
+    ws.bills = [];
+    ws.payments = [];
+    ws.hasLoadedOnce = false;
+    ws.syncError = null;
+    ws.partySearch = "";
+    ws.partyFilter = "all";
+    ws.billSearch = "";
+    ws.billDateFilter = "all";
+    ws.billCustomDate = "";
+    ws.draft = createEmptyDraft(ws.activeMode);
+
+    const shopName = (sub && sub.shopName) || (user && user.shopName) || "My Shop";
+    const gst = isGSTMode();
+    $("sidebar-shop-name").textContent = shopName;
+    $("sidebar-mode-badge").textContent = gst ? "TAX INVOICE" : "ESTIMATE / BILL";
+    $("topbar-title").textContent = gst ? "GST Billing" : "Non-GST Billing";
+    $("topbar-subtitle").textContent = gst ? "TAX INVOICE SOFTWARE" : "ESTIMATE / BILL SOFTWARE";
+    applyShopLogoElements(user && user.shopLogo);
+
+    updateNavActiveState();
+    updateSubscriptionBanners();
+    hydrateWorkspaceFromCache(ws.activeMode);
+    if (ws.settings && ws.settings.LogoDataURL) {
+      applyShopLogoElements(ws.settings.LogoDataURL);
+    }
+    showScreen("app-shell");
+    renderActiveView();
+    syncData({ silent: true });
+  }
+
+  function updateNavActiveState() {
+    const navTab = ws.currentTab === "ledger" ? "parties" : ws.currentTab;
+    document.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tab === navTab);
+    });
+  }
+
+  function switchTab(tab) {
+    ws.currentTab = tab;
+    if (tab !== "ledger") ws.selectedPartyId = null;
+    updateNavActiveState();
+    renderActiveView();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  /* ---------------------------------------------------------
+     LEDGER & OUTSTANDING CALCULATIONS (NO DOUBLE COUNTING!)
+     Formula:
+     Net Outstanding = OpeningBalance + Sum(bills.GrandTotal) - Sum(payments.Amount)
+     --------------------------------------------------------- */
+  function findPartyById(id) {
+    const nid = normId(id);
+    return ws.parties.find((p) => p.PartyID === nid) || null;
+  }
+
+  function getPartyOutstandingMap() {
+    const map = new Map();
+    ws.parties.forEach((p) => {
+      map.set(p.PartyID, {
+        opening: cleanZero(p.OpeningBalance),
+        billed: 0,
+        paid: 0,
+        outstanding: 0
+      });
+    });
+    ws.bills.forEach((b) => {
+      const rec = map.get(b.PartyID);
+      if (rec) rec.billed = round2(rec.billed + toNum(b.GrandTotal));
+    });
+    ws.payments.forEach((pay) => {
+      const rec = map.get(pay.PartyID);
+      if (rec) rec.paid = round2(rec.paid + toNum(pay.Amount));
+    });
+    map.forEach((rec) => {
+      rec.outstanding = cleanZero(rec.opening + rec.billed - rec.paid);
+    });
+    return map;
+  }
+
+  function buildPartyLedger(partyId) {
+    const party = findPartyById(partyId);
+    if (!party) return null;
+    const openingBalance = cleanZero(party.OpeningBalance);
+    const partyBills = ws.bills.filter((b) => b.PartyID === party.PartyID);
+    const partyPayments = ws.payments.filter((pay) => pay.PartyID === party.PartyID);
+
+    const totalBilled = round2(partyBills.reduce((s, b) => s + toNum(b.GrandTotal), 0));
+    const totalPaid = round2(partyPayments.reduce((s, p) => s + toNum(p.Amount), 0));
     const outstanding = cleanZero(openingBalance + totalBilled - totalPaid);
 
-    // Chronological timeline (oldest -> newest) with accurate running balance
     const events = [];
-
     partyBills.forEach((bill, idx) => {
       events.push({
         type: "bill",
         date: bill.BillDate || "1970-01-01",
         sortOrder: 1,
-        tieBreak: bill.BillNo || String(idx).padStart(6, "0"),
-        title: `Bill ${bill.BillNo || "(No #)"}`,
-        subtitle: bill.Status ? `${bill.Status}${bill.Notes ? " • " + bill.Notes : ""}` : (bill.Notes || ""),
+        tieBreak: bill.BillNo || bill.BillID || String(idx),
+        title: `Bill ${bill.BillNo || ""}`,
+        subtitle: [bill.Status, bill.Notes].filter(Boolean).join(" · "),
         debit: round2(bill.GrandTotal),
         credit: 0,
         raw: bill
       });
     });
-
     partyPayments.forEach((pay, idx) => {
-      const subParts = [];
-      if (pay.Mode) subParts.push(pay.Mode);
-      if (pay.ReferenceBillNo) subParts.push(`Ref: ${pay.ReferenceBillNo}`);
-      if (pay.Note) subParts.push(pay.Note);
       events.push({
         type: "payment",
         date: pay.PaymentDate || "1970-01-01",
         sortOrder: 2,
-        tieBreak: pay.PaymentID || String(idx).padStart(6, "0"),
+        tieBreak: pay.PaymentID || String(idx),
         title: "Payment Received",
-        subtitle: subParts.join(" • "),
+        subtitle: [pay.Mode, pay.ReferenceBillNo ? `Ref: ${pay.ReferenceBillNo}` : "", pay.Note]
+          .filter(Boolean)
+          .join(" · "),
         debit: 0,
         credit: round2(pay.Amount),
         raw: pay
       });
     });
-
     events.sort((a, b) => {
-      const dCmp = String(a.date).localeCompare(String(b.date));
-      if (dCmp !== 0) return dCmp;
+      const d = String(a.date).localeCompare(String(b.date));
+      if (d !== 0) return d;
       if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
       return String(a.tieBreak).localeCompare(String(b.tieBreak));
     });
 
     const timeline = [];
-    let running = cleanZero(openingBalance);
-
+    let running = openingBalance;
     if (Math.abs(openingBalance) >= 0.005) {
       timeline.push({
         type: "opening",
@@ -656,18 +1788,14 @@
         raw: null
       });
     }
-
     events.forEach((ev) => {
       running = cleanZero(running + ev.debit - ev.credit);
-      timeline.push({
-        ...ev,
-        runningBalance: running
-      });
+      timeline.push({ ...ev, runningBalance: running });
     });
 
     return {
       party,
-      openingBalance: cleanZero(openingBalance),
+      openingBalance,
       totalBilled,
       totalPaid,
       outstanding,
@@ -677,978 +1805,1116 @@
     };
   }
 
-  function getPartyOutstandingMap() {
-    const map = new Map();
-    state.parties.forEach((p) => {
-      map.set(p.PartyID, {
-        opening: toNum(p.OpeningBalance),
-        billed: 0,
-        paid: 0,
-        outstanding: 0
-      });
-    });
-    state.bills.forEach((b) => {
-      const rec = map.get(b.PartyID);
-      if (rec) rec.billed += toNum(b.GrandTotal);
-    });
-    state.payments.forEach((pay) => {
-      const rec = map.get(pay.PartyID);
-      if (rec) rec.paid += toNum(pay.Amount);
-    });
-    map.forEach((rec) => {
-      rec.billed = round2(rec.billed);
-      rec.paid = round2(rec.paid);
-      rec.outstanding = cleanZero(rec.opening + rec.billed - rec.paid);
-    });
-    return map;
+  function getNextBillPreview() {
+    const gst = isGSTMode();
+    const defaultPrefix = gst ? `GST-${new Date().getFullYear()}-` : "BILL-";
+    const prefix = String(ws.settings.InvoicePrefix || defaultPrefix);
+    const nextNo = Math.max(1, Math.floor(toNum(ws.settings.NextInvoiceNo) || 1));
+    return `${prefix}${String(nextNo).padStart(3, "0")}`;
   }
 
-  function findPartyById(partyId) {
-    const id = normId(partyId);
-    return state.parties.find((p) => p.PartyID === id) || null;
-  }
-
-  function getBillStatusBadgeClass(status) {
-    const s = String(status || "").toLowerCase();
-    if (s === "paid") return "badge-paid";
-    if (s === "partial") return "badge-partial";
-    return "badge-unpaid";
-  }
-
-  function getSortedBills() {
-    return [...state.bills].sort((a, b) => {
+  function sortBillsNewestFirst(bills) {
+    return [...bills].sort((a, b) => {
       const dCmp = String(b.BillDate).localeCompare(String(a.BillDate));
       if (dCmp !== 0) return dCmp;
-      // Tie-break by BillNo descending (handles numeric suffixes nicely)
-      return String(b.BillNo || b.BillID).localeCompare(String(a.BillNo || a.BillID), undefined, { numeric: true });
+      return String(b.BillNo || b.BillID).localeCompare(String(a.BillNo || a.BillID));
     });
   }
 
+  function getStatusBadgeHtml(status) {
+    const s = String(status || "Unpaid").toLowerCase();
+    if (s === "paid") return `<span class="badge badge-paid">Paid</span>`;
+    if (s === "partial") return `<span class="badge badge-partial">Partial</span>`;
+    return `<span class="badge badge-unpaid">Unpaid</span>`;
+  }
+
   /* ---------------------------------------------------------
-     WHATSAPP SHARE MESSAGE BUILDERS
+     WHATSAPP & PDF HELPERS
      --------------------------------------------------------- */
-  function buildBillWhatsAppText(bill) {
-    const biz = state.settings.BusinessName || "Our Business";
-    const lines = [
-      `*${biz}*`,
-      isGSTMode() ? `Tax Invoice: *${bill.BillNo || "-"}*` : `Bill No: *${bill.BillNo || "-"}*`,
-      `Date: ${fmtDateDDMMYYYY(bill.BillDate)}`,
-      `Party: ${bill.PartyName || "-"}`,
-      `Total Amount: *${fmtINR(bill.GrandTotal)}*`
-    ];
+  function shareBillWhatsApp(bill) {
+    const party = findPartyById(bill.PartyID);
+    const shopName = ws.settings.BusinessName || (getAuthSub() || {}).shopName || "Our Shop";
+    const upi = ws.settings.UPI_ID || "";
+    const due = Math.max(0, round2(toNum(bill.GrandTotal) - toNum(bill.PaidAtCreation)));
+    const label = isGSTMode() ? "Tax Invoice" : "Bill / Estimate";
+
+    let msg =
+      `Hello ${bill.PartyName || (party && party.Name) || "Customer"},\n` +
+      `Thank you for shopping with *${shopName}*!\n\n` +
+      `${label}: *${bill.BillNo}*\n` +
+      `Date: ${fmtDate(bill.BillDate)}\n` +
+      `Bill Amount: *${fmtINR(bill.GrandTotal)}*\n`;
     if (bill.PaidAtCreation > 0) {
-      const bal = cleanZero(bill.GrandTotal - bill.PaidAtCreation);
-      lines.push(`Paid: ${fmtINR(bill.PaidAtCreation)}${bill.PaymentMode ? ` (${bill.PaymentMode})` : ""}`);
-      if (bal > 0) lines.push(`Balance on Bill: *${fmtINR(bal)}*`);
-    } else if (String(bill.Status || "").toLowerCase() !== "paid") {
-      lines.push(`Status: Unpaid`);
+      msg += `Paid: ${fmtINR(bill.PaidAtCreation)}\n`;
     }
-    if (state.settings.UPI_ID) {
-      lines.push(`UPI ID: ${state.settings.UPI_ID}`);
+    msg += `Balance Due: *${fmtINR(due)}*\n`;
+    if (due > 0 && upi) {
+      msg += `\nPay easily via UPI: ${upi}\n`;
     }
-    lines.push("", "Thank you for your business!");
-    return lines.join("\n");
+    msg += `\nPlease download/request the PDF invoice if needed. Thank you!`;
+
+    const phone = (party && party.Phone) || bill.PartyPhone || "";
+    window.open(buildWhatsAppUrl(phone, msg), "_blank", "noopener,noreferrer");
   }
 
-  function buildReminderWhatsAppText(party, outstanding) {
-    const biz = state.settings.BusinessName || "Us";
-    const lines = [
-      `Namaste ${party.Name || "Sir/Madam"},`,
-      "",
-      `Gentle payment reminder from *${biz}*.`,
-      `Your pending outstanding balance is *${fmtINR(outstanding)}*.`
-    ];
-    if (state.settings.UPI_ID) {
-      lines.push(`You can pay conveniently via UPI: *${state.settings.UPI_ID}*`);
+  function sharePartyReminderWhatsApp(party, outstanding) {
+    const shopName = ws.settings.BusinessName || (getAuthSub() || {}).shopName || "Our Shop";
+    const upi = ws.settings.UPI_ID || "";
+    const due = cleanZero(outstanding);
+    let msg =
+      `Hello ${party.Name || "Sir/Madam"},\n` +
+      `Friendly payment reminder from *${shopName}*.\n\n` +
+      `Your pending balance due is *${fmtINR(Math.max(0, due))}*.\n`;
+    if (due > 0 && upi) {
+      msg += `\nYou can pay directly via UPI ID:\n*${upi}*\n`;
     }
-    if (state.settings.Phone) {
-      lines.push(`For any query, call/WhatsApp: ${state.settings.Phone}`);
+    msg += `\nKindly clear the due at your earliest convenience. Thank you!`;
+    window.open(buildWhatsAppUrl(party.Phone || "", msg), "_blank", "noopener,noreferrer");
+  }
+
+  function enrichBillForPdf(bill) {
+    const party = findPartyById(bill.PartyID);
+    const items = Array.isArray(bill.ItemsJSON)
+      ? bill.ItemsJSON.map((it) => ({ ...it }))
+      : bill.ItemsJSON;
+    return {
+      ...bill,
+      PartyName: bill.PartyName || (party && party.Name) || "Customer",
+      PartyPhone: bill.PartyPhone || (party && party.Phone) || "",
+      PartyAddress: bill.PartyAddress || (party && party.Address) || "",
+      PartyGSTIN: isGSTMode() ? bill.PartyGSTIN || (party && party.GSTIN) || "" : "",
+      PartyState: isGSTMode()
+        ? bill.PartyState ||
+          (party && party.State
+            ? `${party.State}${party.StateCode ? ` (${party.StateCode})` : ""}`
+            : "")
+        : "",
+      ItemsJSON: items,
+      ExtraJSON: bill.ExtraJSON || "",
+      TotalDiscount: cleanZero(bill.TotalDiscount ?? bill.Discount ?? 0)
+    };
+  }
+
+  async function triggerBillPdf(bill) {
+    if (!bill) return;
+    const enrichedBill = enrichBillForPdf(bill);
+    setPdfOverlay(true, "Generating Corporate A4 PDF...");
+    try {
+      await window.BillingPDF.downloadBillPDF(
+        enrichedBill,
+        ws.settings,
+        ws.activeMode,
+        getPlatformConfig()
+      );
+      showToast(`PDF downloaded: ${enrichedBill.BillNo || "Bill"}`, "success");
+    } catch (err) {
+      showToast((err && err.message) || "Failed to generate PDF.", "error");
+    } finally {
+      setPdfOverlay(false);
     }
-    lines.push("", "Thank you! Please share screenshot after payment.");
-    return lines.join("\n");
+  }
+
+  async function triggerStatementPdf(ledger) {
+    if (!ledger) return;
+    const summary = {
+      openingBalance: ledger.openingBalance,
+      totalBilled: ledger.totalBilled,
+      totalPaid: ledger.totalPaid,
+      outstanding: ledger.outstanding
+    };
+    setPdfOverlay(true, "Generating Party Statement PDF...");
+    try {
+      await window.BillingPDF.downloadPartyStatementPDF(
+        ledger.party,
+        ledger.timeline || [],
+        summary,
+        ws.settings,
+        ws.activeMode,
+        getPlatformConfig()
+      );
+      showToast(`Statement downloaded for ${ledger.party.Name}`, "success");
+    } catch (err) {
+      showToast((err && err.message) || "Failed to generate Statement PDF.", "error");
+    } finally {
+      setPdfOverlay(false);
+    }
   }
 
   /* ---------------------------------------------------------
-     MODE LAUNCHER & COMPLETE STATE RESET
+     RENDER VIEWS
      --------------------------------------------------------- */
-  function enterMode(mode) {
-    if (mode !== "GST" && mode !== "NonGST") return;
-
-    // Reset any leftover state from previous mode completely
-    clearWorkspaceState();
-
-    state.activeMode = mode;
-    state.currentTab = "dashboard";
-    state.draft = createEmptyDraft(mode);
-
-    document.body.setAttribute("data-mode", mode);
-    dom.metaTheme.setAttribute("content", mode === "GST" ? "#1D4ED8" : "#047857");
-    dom.modeBadge.textContent = mode === "GST" ? "GST Billing" : "Non-GST Billing";
-    dom.headerBizName.textContent = mode === "GST" ? "GST Business" : "Non-GST Business";
-
-    dom.launcher.classList.add("hidden");
-    dom.appShell.classList.remove("hidden");
-    updateNavActiveState();
-
-    // Instant render from mode-specific cache if present
-    const cached = loadCache(mode);
-    if (cached) {
-      applyFetchedData(cached, cached.savedAt);
-      renderActiveView();
-      setSyncBanner(`Loaded saved cache${cached.savedAt ? " (" + fmtTimeShort(cached.savedAt) + ")" : ""}. Refreshing…`, false, false);
-    } else {
-      renderActiveView();
-    }
-
-    // Fetch live data from Google Sheets
-    syncData({ silent: true });
-    window.scrollTo(0, 0);
-  }
-
-  function clearWorkspaceState() {
-    closeModal(true);
-    setBusy(false);
-    setSyncBanner("");
-
-    state.activeMode = null;
-    state.currentTab = "dashboard";
-    state.selectedPartyId = null;
-    state.isLoading = false;
-    state.hasLoadedOnce = false;
-    state.lastSyncedAt = null;
-    state.syncError = null;
-    state.settings = {};
-    state.parties = [];
-    state.bills = [];
-    state.payments = [];
-    state.partySearch = "";
-    state.partyFilter = "all";
-    state.billSearch = "";
-    state.billDateFilterMode = "all";
-    state.billCustomDate = "";
-    state.draft = createEmptyDraft("GST");
-
-    // Purge rendered DOM so zero data from previous software lingers
-    dom.viewDashboard.innerHTML = "";
-    dom.viewNewBill.innerHTML = "";
-    dom.viewParties.innerHTML = "";
-    dom.viewLedger.innerHTML = "";
-    dom.viewBills.innerHTML = "";
-    dom.headerBizName.textContent = "";
-    dom.btnSync.classList.remove("spinning");
-    dom.btnSync.disabled = false;
-  }
-
-  function switchSoftware() {
-    clearWorkspaceState();
-    document.body.setAttribute("data-mode", "");
-    dom.metaTheme.setAttribute("content", "#1D4ED8");
-    dom.appShell.classList.add("hidden");
-    dom.launcher.classList.remove("hidden");
-    window.scrollTo(0, 0);
-  }
-
-  function navigateTo(tab, opts = {}) {
-    if (tab === "ledger" && opts.partyId) {
-      state.selectedPartyId = normId(opts.partyId);
-    }
-    if (tab === "parties" && opts.filter) {
-      state.partyFilter = opts.filter;
-    }
-    state.currentTab = tab;
-    updateNavActiveState();
-    renderActiveView();
-    window.scrollTo(0, 0);
-  }
-
-  function updateNavActiveState() {
-    const activeNavKey = state.currentTab === "ledger" ? "parties" : state.currentTab;
-    document.querySelectorAll(".nav-tab").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tab === activeNavKey);
-    });
-  }
-
   function renderActiveView() {
-    if (!state.activeMode) return;
+    const container = $("view-container");
+    if (!container) return;
 
-    const views = {
-      "dashboard": dom.viewDashboard,
-      "new-bill": dom.viewNewBill,
-      "parties": dom.viewParties,
-      "ledger": dom.viewLedger,
-      "bills": dom.viewBills
-    };
-
-    Object.entries(views).forEach(([key, el]) => {
-      el.classList.toggle("hidden", key !== state.currentTab);
-    });
-
-    if (state.isLoading && !state.hasLoadedOnce) {
-      renderLoadingSkeleton(views[state.currentTab]);
+    if (!ws.hasLoadedOnce && ws.isLoading) {
+      container.innerHTML = `<div class="loading-state"><span class="spinner spinner-lg"></span><strong>Loading ${isGSTMode() ? "GST" : "Non-GST"} Workspace...</strong></div>`;
       return;
     }
 
-    switch (state.currentTab) {
-      case "dashboard":
-        renderDashboard();
-        break;
+    switch (ws.currentTab) {
       case "new-bill":
-        renderNewBill();
+        renderNewBillView(container);
         break;
       case "parties":
-        renderParties();
+        renderPartiesView(container);
         break;
       case "ledger":
-        renderPartyLedger();
+        renderLedgerView(container);
         break;
       case "bills":
-        renderBills();
+        renderBillsView(container);
+        break;
+      default:
+        renderDashboardView(container);
         break;
     }
   }
 
-  function renderLoadingSkeleton(el) {
-    el.innerHTML = `
-      <div style="display:flex;align-items:center;gap:10px;padding:4px 2px;">
-        <div class="spinner spinner-lg" style="width:22px;height:22px;border-width:2.5px;"></div>
-        <span style="font-weight:700;color:var(--text-secondary);font-size:0.9rem;">
-          Loading ${isGSTMode() ? "GST" : "Non-GST"} data from Google Sheets…
-        </span>
+  function renderBillRowCard(bill) {
+    const due = Math.max(0, round2(toNum(bill.GrandTotal) - toNum(bill.PaidAtCreation)));
+    return `
+      <div class="bill-row-card">
+        <div class="row-main">
+          <div>
+            <div class="row-title">
+              <span>${esc(bill.BillNo || "Bill")}</span>
+              ${getStatusBadgeHtml(bill.Status)}
+            </div>
+            <div class="row-sub">
+              <strong>${esc(bill.PartyName || "Customer")}</strong> &bull; ${esc(fmtDate(bill.BillDate))}
+              ${due > 0 && bill.PaidAtCreation > 0 ? ` &bull; Due: <span class="text-red">${esc(fmtINR(due))}</span>` : ""}
+            </div>
+          </div>
+          <div class="row-amount">
+            <strong>${esc(fmtINR(bill.GrandTotal))}</strong>
+            <small>${esc(bill.PaymentMode || "")}</small>
+          </div>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-outline-blue btn-sm" data-bill-edit="${esc(bill.BillID)}">Edit</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-bill-pdf="${esc(bill.BillID)}">PDF</button>
+          <button type="button" class="btn btn-whatsapp-soft btn-sm" data-bill-wa="${esc(bill.BillID)}">WhatsApp</button>
+          <button type="button" class="btn btn-danger-soft btn-sm" data-bill-del="${esc(bill.BillID)}">Delete</button>
+        </div>
       </div>
-      <div class="kpi-grid">
-        <div class="skeleton skel-kpi"></div>
-        <div class="skeleton skel-kpi"></div>
-        <div class="skeleton skel-kpi kpi-card-outstanding"></div>
-      </div>
-      <div class="skeleton skel-card"></div>
-      <div class="skeleton skel-card"></div>
-      <div class="skeleton skel-card"></div>
     `;
   }
 
-  /* ---------------------------------------------------------
-     PDF TRIGGER WRAPPERS
-     --------------------------------------------------------- */
-  async function handleDownloadBillPdf(bill) {
+  function startEditBill(bill) {
     if (!bill) return;
-    setBusy(true, "Generating A4 PDF…");
-    try {
-      const party = findPartyById(bill.PartyID);
-      await window.BillingPDF.downloadBillPDF(bill, party, state.settings, state.activeMode);
-      showToast("PDF downloaded!", "success");
-    } catch (err) {
-      showToast(err.message || "Failed to generate PDF.", "error");
-    } finally {
-      setBusy(false);
+    const gst = isGSTMode();
+    let extraObj = {};
+    if (typeof bill.ExtraJSON === "string" && bill.ExtraJSON.trim()) {
+      try {
+        const p = JSON.parse(bill.ExtraJSON);
+        if (p && typeof p === "object") extraObj = p;
+      } catch (_e) {}
+    } else if (bill.ExtraJSON && typeof bill.ExtraJSON === "object") {
+      extraObj = bill.ExtraJSON;
     }
+
+    const extraFilled = {
+      ChallanNo: String(extraObj.ChallanNo || ""),
+      ChallanDate: parseDateISO(extraObj.ChallanDate) || "",
+      EWayBillNo: String(extraObj.EWayBillNo || ""),
+      Transport: String(extraObj.Transport || ""),
+      TransportID: String(extraObj.TransportID || "")
+    };
+    const hasTransport = Object.values(extraFilled).some((v) => String(v).trim() !== "");
+
+    let rawItems = [];
+    if (Array.isArray(bill.ItemsJSON)) {
+      rawItems = bill.ItemsJSON;
+    } else if (typeof bill.ItemsJSON === "string" && bill.ItemsJSON.trim()) {
+      try {
+        const parsed = JSON.parse(bill.ItemsJSON);
+        if (Array.isArray(parsed)) rawItems = parsed;
+      } catch (_e) {}
+    }
+
+    const mappedItems =
+      rawItems.length > 0
+        ? rawItems.map((it) => {
+            const hasExplicitType = it.discountType === "%" || it.discountType === "Rs";
+            const dVal =
+              it.discountValue !== undefined && it.discountValue !== null && it.discountValue !== ""
+                ? String(it.discountValue)
+                : toNum(it.discount) > 0
+                ? String(it.discount)
+                : "";
+            const dType = hasExplicitType
+              ? it.discountType
+              : toNum(it.discount) > 0
+              ? "Rs"
+              : "%";
+            return gst
+              ? {
+                  id: uid(),
+                  name: String(it.name || ""),
+                  hsn: String(it.hsn || ""),
+                  qty: String(it.qty ?? "1"),
+                  unit: String(it.unit || "NOS").toUpperCase(),
+                  rate: String(it.rate ?? ""),
+                  discountValue: dVal,
+                  discountType: dType,
+                  gstRate: String(it.gstRate ?? "5")
+                }
+              : {
+                  id: uid(),
+                  name: String(it.name || ""),
+                  qty: String(it.qty ?? "1"),
+                  unit: String(it.unit || "NOS").toUpperCase(),
+                  rate: String(it.rate ?? ""),
+                  discountValue: dVal,
+                  discountType: dType
+                };
+          })
+        : [createEmptyItem(ws.activeMode)];
+
+    const paid = cleanZero(bill.PaidAtCreation);
+    const gt = cleanZero(bill.GrandTotal);
+    let paymentType = "unpaid";
+    let partialAmount = "";
+    if (paid > 0 && (paid >= gt - 0.005 || String(bill.Status || "").toLowerCase() === "paid")) {
+      paymentType = "full";
+    } else if (paid > 0) {
+      paymentType = "partial";
+      partialAmount = String(paid);
+    }
+
+    const party = findPartyById(bill.PartyID);
+    ws.draft = {
+      editingBillId: bill.BillID || "",
+      editingBillNo: bill.BillNo || "",
+      partyId: bill.PartyID || "",
+      partyQuery: bill.PartyName || (party && party.Name) || "",
+      billDate: parseDateISO(bill.BillDate) || getTodayISO(),
+      items: mappedItems,
+      discount: !gst && toNum(bill.Discount) > 0 ? String(bill.Discount) : "",
+      paymentType,
+      partialAmount,
+      paymentMode: bill.PaymentMode || "Cash",
+      notes: String(bill.Notes || ""),
+      transportOpen: hasTransport,
+      extra: extraFilled
+    };
+
+    switchTab("new-bill");
   }
 
-  async function handleDownloadStatementPdf(partyId) {
-    const ledger = getPartyLedger(partyId);
-    if (!ledger.party) return;
-    setBusy(true, "Generating Statement PDF…");
-    try {
-      await window.BillingPDF.downloadStatementPDF(ledger.party, ledger, state.settings, state.activeMode);
-      showToast("Statement PDF downloaded!", "success");
-    } catch (err) {
-      showToast(err.message || "Failed to generate statement PDF.", "error");
-    } finally {
-      setBusy(false);
-    }
+  function bindBillCardActions(root) {
+    root.querySelectorAll("[data-bill-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.billEdit;
+        const b = ws.bills.find((x) => x.BillID === key || x.BillNo === key);
+        if (b) startEditBill(b);
+      });
+    });
+    root.querySelectorAll("[data-bill-pdf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.billPdf;
+        const b = ws.bills.find((x) => x.BillID === key || x.BillNo === key);
+        if (b) triggerBillPdf(enrichBillForPdf(b));
+      });
+    });
+    root.querySelectorAll("[data-bill-wa]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const b = ws.bills.find((x) => x.BillID === btn.dataset.billWa);
+        if (b) shareBillWhatsApp(b);
+      });
+    });
+    root.querySelectorAll("[data-bill-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const b = ws.bills.find((x) => x.BillID === btn.dataset.billDel);
+        if (!b) return;
+        const ok = await confirmDialog({
+          title: "Delete Bill?",
+          message: `Permanently delete Bill ${b.BillNo} (${fmtINR(b.GrandTotal)}) for ${b.PartyName}? Any linked creation payment may also be removed by the server.`,
+          confirmLabel: "Delete Bill",
+          danger: true
+        });
+        if (!ok) return;
+        try {
+          await wsPost("deleteBill", { BillID: b.BillID, BillNo: b.BillNo });
+          showToast(`Bill ${b.BillNo} deleted.`, "success");
+          await syncData({ silent: true });
+        } catch (err) {
+          if (err && err.isAuthLock) return;
+          showToast((err && err.message) || "Failed to delete bill.", "error");
+        }
+      });
+    });
   }
 
-  /* ---------------------------------------------------------
-     VIEW 1: DASHBOARD (HOME)
-     --------------------------------------------------------- */
-  function renderDashboard() {
-    const today = getTodayISO();
-    const curMonthPrefix = today.slice(0, 7); // YYYY-MM
-
-    const monthBills = state.bills.filter((b) => String(b.BillDate).startsWith(curMonthPrefix));
-    const thisMonthSales = round2(monthBills.reduce((s, b) => s + toNum(b.GrandTotal), 0));
-
+  /* ---- 1. DASHBOARD ---- */
+  function renderDashboardView(container) {
+    const monthPrefix = getTodayISO().slice(0, 7);
+    const monthSales = round2(
+      ws.bills
+        .filter((b) => String(b.BillDate).startsWith(monthPrefix))
+        .reduce((s, b) => s + toNum(b.GrandTotal), 0)
+    );
     const outMap = getPartyOutstandingMap();
-    let marketOutstanding = 0;
-    let pendingPartyCount = 0;
+    let totalOutstanding = 0;
+    let pendingPartiesCount = 0;
     outMap.forEach((rec) => {
-      if (rec.outstanding > 0.005) {
-        marketOutstanding += rec.outstanding;
-        pendingPartyCount++;
+      if (rec.outstanding > 0.004) {
+        totalOutstanding = round2(totalOutstanding + rec.outstanding);
+        pendingPartiesCount += 1;
       }
     });
-    marketOutstanding = cleanZero(marketOutstanding);
+    const totalReceived = round2(ws.payments.reduce((s, p) => s + toNum(p.Amount), 0));
+    const recentBills = sortBillsNewestFirst(ws.bills).slice(0, 5);
 
-    const totalReceived = round2(state.payments.reduce((s, p) => s + toNum(p.Amount), 0));
-    const monthReceived = round2(
-      state.payments
-        .filter((p) => String(p.PaymentDate).startsWith(curMonthPrefix))
-        .reduce((s, p) => s + toNum(p.Amount), 0)
-    );
-
-    const recentBills = getSortedBills().slice(0, 5);
-    const bizLabel = state.settings.BusinessName;
-
-    dom.viewDashboard.innerHTML = `
-      ${!bizLabel ? `
-        <div class="card" style="background:var(--primary-light);border-color:var(--primary-border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <div>
-            <div style="font-weight:800;font-size:0.9rem;color:var(--primary);">Complete Business Setup</div>
-            <div style="font-size:0.8rem;color:var(--text-secondary);">Add your business name, phone, UPI ID${isGSTMode() ? ", GSTIN & state" : ""} for invoices.</div>
-          </div>
-          <button type="button" class="btn btn-primary btn-sm" data-open-settings>Setup Now</button>
+    container.innerHTML = `
+      <div class="page-head">
+        <div>
+          <h2>${esc(ws.settings.BusinessName || (getAuthSub() || {}).shopName || "Dashboard")}</h2>
+          <small>${isGSTMode() ? "GST Billing Overview" : "Non-GST Billing Overview"}</small>
         </div>
-      ` : ""}
+        <button type="button" class="btn btn-primary btn-sm" id="dash-new-bill-top">+ New Bill</button>
+      </div>
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">This Month Sales</span>
-          <span class="kpi-value num">${esc(fmtINR(thisMonthSales))}</span>
-          <span class="kpi-sub">${monthBills.length} bill${monthBills.length === 1 ? "" : "s"} this month</span>
+          <div class="kpi-label">This Month Sales</div>
+          <div class="kpi-value">${esc(fmtINR(monthSales))}</div>
+          <div class="kpi-sub">${ws.bills.filter((b) => String(b.BillDate).startsWith(monthPrefix)).length} bills this month</div>
         </div>
-
-        <div class="kpi-card kpi-card-received">
-          <span class="kpi-label">Total Received</span>
-          <span class="kpi-value num">${esc(fmtINR(totalReceived))}</span>
-          <span class="kpi-sub">This month: ${esc(fmtINR(monthReceived))}</span>
+        <div class="kpi-card kpi-outstanding">
+          <div class="kpi-label">Total Market Outstanding</div>
+          <div class="kpi-value text-red">${esc(fmtINR(totalOutstanding))}</div>
+          <div class="kpi-sub">${pendingPartiesCount} pending ${pendingPartiesCount === 1 ? "party" : "parties"}</div>
         </div>
-
-        <div class="kpi-card kpi-card-outstanding">
-          <span class="kpi-label">Total Market Outstanding</span>
-          <span class="kpi-value num">${esc(fmtINR(marketOutstanding))}</span>
-          <span class="kpi-sub">${pendingPartyCount} part${pendingPartyCount === 1 ? "y" : "ies"} with pending udhaar</span>
+        <div class="kpi-card kpi-received">
+          <div class="kpi-label">Total Received</div>
+          <div class="kpi-value text-green">${esc(fmtINR(totalReceived))}</div>
+          <div class="kpi-sub">${ws.payments.length} recorded payments</div>
         </div>
       </div>
 
-      <div class="quick-actions">
-        <button type="button" class="quick-action-btn qa-primary" data-dash-action="new-bill">
-          <span class="quick-action-icon">${ICONS.plus}</span>
-          <span>+ New Bill</span>
+      <div class="quick-actions-grid">
+        <button type="button" class="qa-btn qa-primary" id="qa-new-bill">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>New Bill</span>
         </button>
-        <button type="button" class="quick-action-btn qa-green" data-dash-action="receive-payment">
-          <span class="quick-action-icon">${ICONS.rupee}</span>
-          <span>+ Receive Payment</span>
+        <button type="button" class="qa-btn qa-green" id="qa-receive-pay">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+          <span>Receive Payment</span>
         </button>
-        <button type="button" class="quick-action-btn qa-red" data-dash-action="pending">
-          <span class="quick-action-icon">${ICONS.alert}</span>
-          <span>Pending Outstanding</span>
+        <button type="button" class="qa-btn qa-red" id="qa-pending">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>Pending Udhaar</span>
         </button>
       </div>
 
-      <div class="section-heading" style="margin-top:4px;">
-        <h2>Recent Bills</h2>
-        <button type="button" class="btn-link" data-dash-action="all-bills">View All →</button>
-      </div>
-
-      <div class="list-stack">
-        ${recentBills.length
-          ? recentBills.map((b) => renderBillCardHtml(b, { showDelete: false })).join("")
-          : `
-            <div class="empty-state">
-              ${ICONS.emptyDoc}
-              <h4>No bills yet</h4>
-              <p>Create your first ${isGSTMode() ? "GST tax invoice" : "bill / estimate"} to get started.</p>
-              <button type="button" class="btn btn-primary" data-dash-action="new-bill">${ICONS.plus} Create First Bill</button>
-            </div>
-          `
+      <div class="card">
+        <div class="card-head">
+          <h3>Recent Bills</h3>
+          <button type="button" class="btn-link" id="dash-view-all-bills">View All &rarr;</button>
+        </div>
+        ${
+          recentBills.length === 0
+            ? `<div class="empty-state"><h3>No bills yet</h3><p>Create your first ${isGSTMode() ? "Tax Invoice" : "Estimate / Bill"} in seconds.</p><button type="button" class="btn btn-primary" id="empty-create-bill">+ Create First Bill</button></div>`
+            : `<div class="list-stack">${recentBills.map(renderBillRowCard).join("")}</div>`
         }
       </div>
-
-      ${state.lastSyncedAt ? `
-        <div style="text-align:center;font-size:0.75rem;color:var(--text-muted);padding-top:4px;">
-          Last synced at ${esc(fmtTimeShort(state.lastSyncedAt))} &bull; ${state.parties.length} parties, ${state.bills.length} bills
-        </div>
-      ` : ""}
     `;
+
+    $("dash-new-bill-top").addEventListener("click", () => switchTab("new-bill"));
+    $("qa-new-bill").addEventListener("click", () => switchTab("new-bill"));
+    $("qa-receive-pay").addEventListener("click", () => openReceivePaymentModal(null));
+    $("qa-pending").addEventListener("click", () => {
+      ws.partyFilter = "pending";
+      switchTab("parties");
+    });
+    $("dash-view-all-bills").addEventListener("click", () => switchTab("bills"));
+    const emptyBtn = $("empty-create-bill");
+    if (emptyBtn) emptyBtn.addEventListener("click", () => switchTab("new-bill"));
+    bindBillCardActions(container);
   }
 
-  function renderBillCardHtml(bill, { showDelete = true } = {}) {
-    const statusLabel = bill.Status || "Unpaid";
-    return `
-      <div class="bill-card" data-bill-id="${esc(bill.BillID)}" data-bill-no="${esc(bill.BillNo)}">
-        <div class="bill-card-top">
-          <div class="bill-card-meta">
-            <div class="bill-no-row">
-              <span class="bill-no">${esc(bill.BillNo || "(No #)")}</span>
-              <span class="badge ${getBillStatusBadgeClass(statusLabel)}">${esc(statusLabel)}</span>
-            </div>
-            <div class="bill-party-name">${esc(bill.PartyName || "Unknown Party")}</div>
-            <div class="bill-date">${esc(fmtDateShort(bill.BillDate))}${bill.PaymentMode ? ` &bull; ${esc(bill.PaymentMode)}` : ""}</div>
-          </div>
-          <div class="bill-card-amt">
-            <div class="bill-amount num">${esc(fmtINR(bill.GrandTotal))}</div>
-            ${bill.PaidAtCreation > 0 && bill.PaidAtCreation < bill.GrandTotal - 0.005
-              ? `<div style="font-size:0.72rem;color:var(--warning);font-weight:700;">Paid ${esc(fmtINR(bill.PaidAtCreation))}</div>`
-              : ""}
-          </div>
-        </div>
-        <div class="bill-card-actions">
-          <button type="button" class="btn btn-secondary btn-sm" data-bill-action="pdf" data-bill-id="${esc(bill.BillID)}" data-bill-no="${esc(bill.BillNo)}">
-            ${ICONS.pdf} PDF
-          </button>
-          <button type="button" class="btn btn-whatsapp-soft btn-sm" data-bill-action="whatsapp" data-bill-id="${esc(bill.BillID)}" data-bill-no="${esc(bill.BillNo)}">
-            ${ICONS.whatsapp} WhatsApp
-          </button>
-          ${showDelete ? `
-            <button type="button" class="btn btn-danger-soft btn-sm btn-icon-only" title="Delete Bill" aria-label="Delete Bill" data-bill-action="delete" data-bill-id="${esc(bill.BillID)}" data-bill-no="${esc(bill.BillNo)}">
-              ${ICONS.trash}
-            </button>
-          ` : ""}
-        </div>
-      </div>
-    `;
-  }
+  /* ---- 2. NEW BILL ---- */
+  function calculateDraft() {
+    const gst = isGSTMode();
+    const party = findPartyById(ws.draft.partyId);
+    const bizStateCode = resolveStateCode(ws.settings.StateCode, ws.settings.State);
+    const partyStateCode = party ? resolveStateCode(party.StateCode, party.State) : "";
+    const isInterState = Boolean(gst && bizStateCode && partyStateCode && bizStateCode !== partyStateCode);
 
-  /* ---------------------------------------------------------
-     VIEW 2: NEW BILL (INVOICE CREATOR)
-     --------------------------------------------------------- */
-  function isIntraStateSale(party) {
-    const bizCode = normalizeStateCode(state.settings.StateCode);
-    const partyCode = normalizeStateCode(party && party.StateCode);
-    if (!bizCode || !partyCode) return true; // default Intra-state if unconfigured
-    return bizCode === partyCode;
-  }
+    let subTotal = 0;
+    let grossTotal = 0;
+    let itemsDiscountTotal = 0;
+    let taxableAmount = 0;
+    let totalTax = 0;
 
-  function calculateDraftTotals() {
-    const d = state.draft;
-    const party = findPartyById(d.partyId);
+    const itemsCalc = ws.draft.items.map((it) => {
+      const qty = Math.max(0, toNum(it.qty));
+      const rate = Math.max(0, toNum(it.rate));
+      const unit = String(it.unit || "NOS").trim().toUpperCase() || "NOS";
+      const gross = round2(qty * rate);
+      const discountType = it.discountType === "Rs" ? "Rs" : "%";
+      const rawDiscVal = Math.max(0, toNum(it.discountValue !== undefined ? it.discountValue : it.discount));
+      const discount =
+        discountType === "%"
+          ? Math.min(gross, round2((gross * rawDiscVal) / 100))
+          : Math.min(gross, round2(rawDiscVal));
+      const lineNet = Math.max(0, round2(gross - discount));
 
-    if (isGSTMode()) {
-      const intra = isIntraStateSale(party);
-      let taxableAmount = 0;
-      let totalTax = 0;
+      grossTotal = round2(grossTotal + gross);
+      itemsDiscountTotal = round2(itemsDiscountTotal + discount);
 
-      const items = d.items.map((row) => {
-        const qty = Math.max(0, toNum(row.qty));
-        const rate = Math.max(0, toNum(row.rate));
-        const gstRate = Math.max(0, toNum(row.gstRate));
-        const taxable = round2(qty * rate);
-        const taxAmount = round2(taxable * (gstRate / 100));
-        const total = round2(taxable + taxAmount);
-
-        taxableAmount += taxable;
-        totalTax += taxAmount;
-
+      if (gst) {
+        const gRate = Math.max(0, toNum(it.gstRate));
+        const taxAmt = round2((lineNet * gRate) / 100);
+        const total = round2(lineNet + taxAmt);
+        taxableAmount = round2(taxableAmount + lineNet);
+        totalTax = round2(totalTax + taxAmt);
         return {
-          id: row.id,
-          name: String(row.name || "").trim(),
-          hsn: String(row.hsn || "").trim(),
+          ...it,
           qty,
+          unit,
           rate,
-          gstRate,
-          taxable,
-          taxAmount,
+          gross,
+          discountValue: rawDiscVal,
+          discountType,
+          discount,
+          taxable: lineNet,
+          gstRate: gRate,
+          taxAmount: taxAmt,
           total
         };
-      });
-
-      taxableAmount = round2(taxableAmount);
-      totalTax = round2(totalTax);
-
-      let cgst = 0;
-      let sgst = 0;
-      let igst = 0;
-      if (intra) {
-        cgst = round2(totalTax / 2);
-        sgst = round2(totalTax - cgst);
-      } else {
-        igst = totalTax;
       }
+      subTotal = round2(subTotal + lineNet);
+      return { ...it, qty, unit, rate, gross, discountValue: rawDiscVal, discountType, discount, total: lineNet };
+    });
 
-      const rawTotal = round2(taxableAmount + cgst + sgst + igst);
-      const grandTotal = Math.round(rawTotal);
-      const roundOff = round2(grandTotal - rawTotal);
-
+    if (gst) {
+      const cgst = isInterState ? 0 : round2(totalTax / 2);
+      const sgst = isInterState ? 0 : round2(totalTax - cgst);
+      const igst = isInterState ? totalTax : 0;
+      const exactTotal = round2(taxableAmount + cgst + sgst + igst);
+      const roundedTotal = Math.round(exactTotal);
+      const roundOff = round2(roundedTotal - exactTotal);
       return {
-        isGST: true,
-        intra,
         party,
-        items,
+        bizStateCode,
+        partyStateCode,
+        isInterState,
+        itemsCalc,
+        grossTotal,
+        totalDiscount: itemsDiscountTotal,
         taxableAmount,
         cgst,
         sgst,
         igst,
         roundOff,
-        grandTotal
+        grandTotal: roundedTotal
       };
     }
 
-    // NON-GST CALCULATION
-    let subTotal = 0;
-    const items = d.items.map((row) => {
-      const qty = Math.max(0, toNum(row.qty));
-      const rate = Math.max(0, toNum(row.rate));
-      const total = round2(qty * rate);
-      subTotal += total;
-      return {
-        id: row.id,
-        name: String(row.name || "").trim(),
-        qty,
-        rate,
-        total
-      };
-    });
-
-    subTotal = round2(subTotal);
-    const rawDiscount = Math.max(0, round2(d.discount));
-    const discount = Math.min(rawDiscount, subTotal);
-    const grandTotal = cleanZero(Math.max(0, subTotal - discount));
-
+    const billDiscount = Math.min(subTotal, Math.max(0, round2(ws.draft.discount)));
+    const grandTotal = Math.max(0, round2(subTotal - billDiscount));
+    const totalDiscount = round2(itemsDiscountTotal + billDiscount);
     return {
-      isGST: false,
       party,
-      items,
+      itemsCalc,
+      grossTotal,
       subTotal,
-      discount,
+      discount: billDiscount,
+      itemsDiscountTotal,
+      totalDiscount,
       grandTotal
     };
   }
 
-  function renderNewBill() {
-    const d = state.draft;
+  function renderNewBillView(container) {
     const gst = isGSTMode();
-    const party = findPartyById(d.partyId);
-    const outMap = getPartyOutstandingMap();
-    const partyBal = party ? (outMap.get(party.PartyID)?.outstanding || 0) : 0;
-    const calc = calculateDraftTotals();
-    const bizCodeSet = Boolean(normalizeStateCode(state.settings.StateCode));
+    const d = ws.draft;
+    if (!d.extra) {
+      d.extra = { ChallanNo: "", ChallanDate: "", EWayBillNo: "", Transport: "", TransportID: "" };
+    }
+    const calc = calculateDraft();
+    const isEditing = Boolean(d.editingBillId);
+    const billNoDisplay = isEditing ? d.editingBillNo || d.editingBillId : getNextBillPreview();
 
-    const itemsHtml = d.items.map((item, idx) => renderLineItemCardHtml(item, idx, gst, d.items.length > 1)).join("");
+    const unitListHtml = `<datalist id="unit-presets">${UNIT_PRESETS.map((u) => `<option value="${u}"></option>`).join("")}</datalist>`;
 
-    dom.viewNewBill.innerHTML = `
-      <div class="section-heading">
-        <h2>${gst ? "New GST Tax Invoice" : "New Bill / Estimate"}</h2>
-        <span class="badge badge-primary">Next: ${esc(getNextBillPreview())}</span>
-      </div>
-
-      <div class="card form-grid">
-        <div class="bill-meta-strip">
-          <div>
-            <div style="font-size:0.72rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Bill Number (Auto)</div>
-            <strong>${esc(getNextBillPreview())}</strong>
-          </div>
-          <div class="field" style="width:154px;">
-            <label for="nb-date" style="font-size:0.72rem;">Bill Date</label>
-            <input id="nb-date" type="date" class="input" style="min-height:40px;padding:6px 10px;" value="${esc(d.billDate)}" />
-          </div>
-        </div>
-
-        <div class="field">
-          <label>Select Party *</label>
-          <div class="party-picker-row">
-            <button type="button" class="party-picker-btn ${party ? "has-value" : ""}" id="nb-open-party-picker">
-              <div class="party-picker-text">
-                <div class="party-picker-name">${party ? esc(party.Name) : "Tap to search & select party…"}</div>
-                <div class="party-picker-sub">
-                  ${party
-                    ? `${party.Phone ? esc(party.Phone) + " • " : ""}${gst && party.GSTIN ? "GSTIN: " + esc(party.GSTIN) + " • " : ""}Bal: ${esc(fmtINR(partyBal))}`
-                    : `${state.parties.length} part${state.parties.length === 1 ? "y" : "ies"} available`
-                  }
+    const itemsHtml = d.items
+      .map((it, idx) => {
+        const lc = calc.itemsCalc[idx];
+        const discType = it.discountType === "Rs" ? "Rs" : "%";
+        const discHintText =
+          discType === "%" && lc.discount > 0 ? `= ${fmtINR(lc.discount)} off` : "";
+        return `
+          <div class="item-editor-card" data-item-idx="${idx}">
+            <div class="item-editor-head">
+              <span>Item #${idx + 1}</span>
+              ${d.items.length > 1 ? `<button type="button" class="btn btn-danger-soft btn-sm" data-rem-item="${idx}">Remove</button>` : ""}
+            </div>
+            <div class="form-field">
+              <input type="text" class="input" data-it-field="name" data-idx="${idx}" placeholder="Item / Service Name *" value="${esc(it.name)}" />
+            </div>
+            ${
+              gst
+                ? `
+              <div class="item-nums-grid-gst">
+                <div class="form-field">
+                  <label>HSN/SAC</label>
+                  <input type="text" class="input" data-it-field="hsn" data-idx="${idx}" placeholder="e.g. 8471" value="${esc(it.hsn || "")}" />
+                </div>
+                <div class="form-field">
+                  <label>Qty</label>
+                  <input type="number" step="any" min="0" class="input" data-it-field="qty" data-idx="${idx}" value="${esc(it.qty)}" />
+                </div>
+                <div class="form-field">
+                  <label>Unit</label>
+                  <input type="text" list="unit-presets" class="input" data-it-field="unit" data-idx="${idx}" placeholder="NOS" value="${esc(it.unit || "NOS")}" style="text-transform:uppercase;" />
+                </div>
+                <div class="form-field">
+                  <label>Rate (₹)</label>
+                  <input type="number" step="any" min="0" class="input" data-it-field="rate" data-idx="${idx}" placeholder="0.00" value="${esc(it.rate)}" />
+                </div>
+                <div class="form-field">
+                  <label>Discount</label>
+                  <div class="disc-combo">
+                    <input type="number" step="any" min="0" data-it-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
+                    <select data-it-field="discountType" data-idx="${idx}" aria-label="Discount type">
+                      <option value="%" ${discType === "%" ? "selected" : ""}>%</option>
+                      <option value="Rs" ${discType === "Rs" ? "selected" : ""}>₹</option>
+                    </select>
+                  </div>
+                  <span class="disc-hint" data-disc-hint="${idx}">${esc(discHintText)}</span>
+                </div>
+                <div class="form-field">
+                  <label>GST %</label>
+                  <select class="select" data-it-field="gstRate" data-idx="${idx}">
+                    ${GST_RATES.map((r) => `<option value="${r}" ${Number(it.gstRate) === r ? "selected" : ""}>${r}%</option>`).join("")}
+                  </select>
                 </div>
               </div>
-              <span style="width:18px;height:18px;color:var(--text-muted);flex-shrink:0;">${ICONS.chevronDown}</span>
-            </button>
-            <button type="button" class="btn btn-secondary" id="nb-quick-add-party" style="padding:0 12px;" title="Quick Add Party">
-              ${ICONS.plus} <span class="hide-xs">New</span>
-            </button>
+              <div class="item-line-preview">
+                <span>Taxable: ${esc(fmtINR(lc.taxable))}</span>
+                <span>Tax: ${esc(fmtINR(lc.taxAmount))}</span>
+                <strong>Total: ${esc(fmtINR(lc.total))}</strong>
+              </div>
+            `
+                : `
+              <div class="item-nums-grid-nongst">
+                <div class="form-field">
+                  <label>Qty</label>
+                  <input type="number" step="any" min="0" class="input" data-it-field="qty" data-idx="${idx}" value="${esc(it.qty)}" />
+                </div>
+                <div class="form-field">
+                  <label>Unit</label>
+                  <input type="text" list="unit-presets" class="input" data-it-field="unit" data-idx="${idx}" placeholder="NOS" value="${esc(it.unit || "NOS")}" style="text-transform:uppercase;" />
+                </div>
+                <div class="form-field">
+                  <label>Rate (₹)</label>
+                  <input type="number" step="any" min="0" class="input" data-it-field="rate" data-idx="${idx}" placeholder="0.00" value="${esc(it.rate)}" />
+                </div>
+                <div class="form-field">
+                  <label>Discount</label>
+                  <div class="disc-combo">
+                    <input type="number" step="any" min="0" data-it-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
+                    <select data-it-field="discountType" data-idx="${idx}" aria-label="Discount type">
+                      <option value="%" ${discType === "%" ? "selected" : ""}>%</option>
+                      <option value="Rs" ${discType === "Rs" ? "selected" : ""}>₹</option>
+                    </select>
+                  </div>
+                  <span class="disc-hint" data-disc-hint="${idx}">${esc(discHintText)}</span>
+                </div>
+              </div>
+              <div class="item-line-preview">
+                <span>${lc.discount > 0 ? `After Disc (-${esc(fmtINR(lc.discount))})` : "Line Amount"}</span>
+                <strong>${esc(fmtINR(lc.total))}</strong>
+              </div>
+            `
+            }
           </div>
-          ${gst ? `
-            <div style="margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="tax-type-pill" id="nb-supply-pill">
-                ${calc.intra ? "Intra-State: CGST + SGST" : "Inter-State: IGST"}
-              </span>
-              ${!bizCodeSet ? `<button type="button" class="btn-link" style="min-height:24px;font-size:0.75rem;" data-open-settings>Set Business State in Settings</button>` : ""}
-            </div>
-          ` : ""}
-        </div>
-      </div>
+        `;
+      })
+      .join("");
 
-      <div class="card form-grid">
-        <div class="card-title-row" style="margin-bottom:0;">
-          <h3 class="card-title">Line Items (${d.items.length})</h3>
-          <button type="button" class="btn btn-secondary btn-sm" id="nb-add-item">${ICONS.plus} Add Item</button>
-        </div>
-        <div id="nb-items-list" class="form-grid" style="gap:10px;">
-          ${itemsHtml}
-        </div>
-      </div>
+    const paidPreview =
+      d.paymentType === "full"
+        ? calc.grandTotal
+        : d.paymentType === "partial"
+        ? Math.min(calc.grandTotal, Math.max(0, round2(d.partialAmount)))
+        : 0;
 
-      <div class="card form-grid">
-        <h3 class="card-title">${gst ? "Tax Summary" : "Bill Summary"}</h3>
-        ${!gst ? `
-          <div class="field">
-            <label for="nb-discount">Discount (₹, Optional)</label>
-            <input id="nb-discount" type="number" inputmode="decimal" min="0" step="0.01" class="input num" placeholder="0" value="${esc(d.discount)}" />
-          </div>
-        ` : ""}
-        <div id="nb-summary-box" class="summary-box">
-          ${renderSummaryBoxHtml(calc)}
-        </div>
-      </div>
-
-      <div class="card form-grid">
-        <h3 class="card-title">Payment at Bill Creation</h3>
-        <div class="segmented">
-          <button type="button" class="seg-btn ${d.paymentType === "unpaid" ? "active" : ""}" data-pay-status="unpaid">Unpaid<br/>(Udhaar)</button>
-          <button type="button" class="seg-btn ${d.paymentType === "partial" ? "active" : ""}" data-pay-status="partial">Partial<br/>Paid</button>
-          <button type="button" class="seg-btn ${d.paymentType === "full" ? "active" : ""}" data-pay-status="full">Full<br/>Paid</button>
-        </div>
-
-        <div id="nb-payment-extra" class="form-grid ${d.paymentType === "unpaid" ? "hidden" : ""}">
-          ${d.paymentType === "partial" ? `
-            <div class="field">
-              <label for="nb-partial-amt">Amount Received Now (₹)</label>
-              <input id="nb-partial-amt" type="number" inputmode="decimal" min="0" step="0.01" class="input num" placeholder="Enter received amount" value="${esc(d.partialAmount)}" />
-            </div>
-          ` : ""}
-          <div class="field">
-            <label for="nb-pay-mode">Payment Mode</label>
-            <select id="nb-pay-mode" class="select">
-              <option value="Cash" ${d.paymentMode === "Cash" ? "selected" : ""}>Cash</option>
-              <option value="UPI" ${d.paymentMode === "UPI" ? "selected" : ""}>UPI</option>
-              <option value="Bank" ${d.paymentMode === "Bank" ? "selected" : ""}>Bank Transfer</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="field">
-          <label for="nb-notes">Notes (Optional)</label>
-          <textarea id="nb-notes" class="textarea" rows="2" placeholder="Delivery note, PO ref, remarks…">${esc(d.notes)}</textarea>
-        </div>
-
-        <button type="button" class="btn btn-primary btn-lg btn-block" id="nb-save-bill">
-          ${ICONS.check} Save Bill &bull; <span id="nb-save-total" class="num">${esc(fmtINR(calc.grandTotal))}</span>
-        </button>
-      </div>
-    `;
-
-    bindNewBillEvents();
-  }
-
-  function renderLineItemCardHtml(item, idx, gst, canRemove) {
-    const qty = Math.max(0, toNum(item.qty));
-    const rate = Math.max(0, toNum(item.rate));
-
-    if (gst) {
-      const gstRate = Math.max(0, toNum(item.gstRate));
-      const taxable = round2(qty * rate);
-      const taxAmount = round2(taxable * (gstRate / 100));
-      const total = round2(taxable + taxAmount);
-
-      return `
-        <div class="line-item-card" data-item-id="${esc(item.id)}">
-          <div class="line-item-head">
-            <span class="line-item-index">Item #${idx + 1}</span>
-            ${canRemove ? `<button type="button" class="line-item-remove" data-remove-item="${esc(item.id)}" aria-label="Remove item">${ICONS.trash}</button>` : ""}
-          </div>
-          <div class="form-row-2" style="grid-template-columns:1.55fr 1fr;">
-            <div class="field">
-              <label>Item Name *</label>
-              <input type="text" class="input" data-item-field="name" placeholder="Product / Service" value="${esc(item.name)}" />
-            </div>
-            <div class="field">
-              <label>HSN / SAC</label>
-              <input type="text" class="input" data-item-field="hsn" placeholder="e.g. 8471" value="${esc(item.hsn)}" />
-            </div>
-          </div>
-          <div class="form-row-3">
-            <div class="field">
-              <label>Qty</label>
-              <input type="number" inputmode="decimal" min="0" step="0.01" class="input num" data-item-field="qty" value="${esc(item.qty)}" />
-            </div>
-            <div class="field">
-              <label>Rate (₹)</label>
-              <input type="number" inputmode="decimal" min="0" step="0.01" class="input num" data-item-field="rate" placeholder="0" value="${esc(item.rate)}" />
-            </div>
-            <div class="field">
-              <label>GST %</label>
-              <select class="select" data-item-field="gstRate">
-                ${GST_RATES.map((r) => `<option value="${r}" ${String(r) === String(item.gstRate) ? "selected" : ""}>${r}%</option>`).join("")}
-              </select>
-            </div>
-          </div>
-          <div class="line-item-total-row">
-            <span data-item-tax-hint="${esc(item.id)}">Taxable: ${esc(fmtINR(taxable))} + Tax: ${esc(fmtINR(taxAmount))}</span>
-            <strong class="num" data-item-total="${esc(item.id)}">${esc(fmtINR(total))}</strong>
-          </div>
-        </div>
-      `;
-    }
-
-    // NON-GST ITEM CARD (ZERO GST/HSN/TAX UI)
-    const total = round2(qty * rate);
-    return `
-      <div class="line-item-card" data-item-id="${esc(item.id)}">
-        <div class="line-item-head">
-          <span class="line-item-index">Item #${idx + 1}</span>
-          ${canRemove ? `<button type="button" class="line-item-remove" data-remove-item="${esc(item.id)}" aria-label="Remove item">${ICONS.trash}</button>` : ""}
-        </div>
-        <div class="field">
-          <label>Item Name *</label>
-          <input type="text" class="input" data-item-field="name" placeholder="Item description" value="${esc(item.name)}" />
-        </div>
-        <div class="form-row-2">
-          <div class="field">
-            <label>Qty</label>
-            <input type="number" inputmode="decimal" min="0" step="0.01" class="input num" data-item-field="qty" value="${esc(item.qty)}" />
-          </div>
-          <div class="field">
-            <label>Rate (₹)</label>
-            <input type="number" inputmode="decimal" min="0" step="0.01" class="input num" data-item-field="rate" placeholder="0" value="${esc(item.rate)}" />
-          </div>
-        </div>
-        <div class="line-item-total-row">
-          <span>Amount</span>
-          <strong class="num" data-item-total="${esc(item.id)}">${esc(fmtINR(total))}</strong>
-        </div>
-      </div>
-    `;
-  }
-
-  function renderSummaryBoxHtml(calc) {
-    if (calc.isGST) {
-      return `
-        <div class="summary-row"><span>Taxable Amount</span><span class="num">${esc(fmtINR(calc.taxableAmount, true))}</span></div>
-        ${calc.intra
-          ? `
-            <div class="summary-row"><span>CGST</span><span class="num">${esc(fmtINR(calc.cgst, true))}</span></div>
-            <div class="summary-row"><span>SGST</span><span class="num">${esc(fmtINR(calc.sgst, true))}</span></div>
-          `
-          : `<div class="summary-row"><span>IGST</span><span class="num">${esc(fmtINR(calc.igst, true))}</span></div>`
-        }
-        <div class="summary-row"><span>Round Off</span><span class="num">${calc.roundOff >= 0 ? "+" : ""}${esc(calc.roundOff.toFixed(2))}</span></div>
-        <div class="summary-row summary-row-total">
-          <span>Grand Total</span>
-          <span class="summary-val num">${esc(fmtINR(calc.grandTotal))}</span>
-        </div>
-      `;
-    }
-
-    return `
-      <div class="summary-row"><span>SubTotal</span><span class="num">${esc(fmtINR(calc.subTotal, true))}</span></div>
-      ${calc.discount > 0 ? `<div class="summary-row"><span>Discount</span><span class="num" style="color:var(--success);">- ${esc(fmtINR(calc.discount, true))}</span></div>` : ""}
-      <div class="summary-row summary-row-total">
-        <span>Grand Total</span>
-        <span class="summary-val num">${esc(fmtINR(calc.grandTotal))}</span>
-      </div>
-    `;
-  }
-
-  function updateDraftLiveTotals() {
-    const calc = calculateDraftTotals();
-    // Update each item card total without re-rendering inputs (keeps mobile keyboard focus!)
-    calc.items.forEach((item) => {
-      const totEl = document.querySelector(`[data-item-total="${item.id}"]`);
-      if (totEl) totEl.textContent = fmtINR(item.total);
-      if (calc.isGST) {
-        const hintEl = document.querySelector(`[data-item-tax-hint="${item.id}"]`);
-        if (hintEl) hintEl.textContent = `Taxable: ${fmtINR(item.taxable)} + Tax: ${fmtINR(item.taxAmount)}`;
+    container.innerHTML = `
+      ${unitListHtml}
+      ${
+        isEditing
+          ? `<div class="edit-bill-banner" role="status">
+              <span>Editing Bill: <strong>${esc(d.editingBillNo || d.editingBillId)}</strong></span>
+              <button type="button" class="btn btn-sm" id="nb-cancel-edit">Cancel Edit</button>
+            </div>`
+          : ""
       }
-    });
-    const sumBox = $("nb-summary-box");
-    if (sumBox) sumBox.innerHTML = renderSummaryBoxHtml(calc);
-    const saveTot = $("nb-save-total");
-    if (saveTot) saveTot.textContent = fmtINR(calc.grandTotal);
-  }
-
-  function bindNewBillEvents() {
-    const dateInput = $("nb-date");
-    if (dateInput) {
-      dateInput.addEventListener("change", (e) => { state.draft.billDate = e.target.value; });
-    }
-
-    $("nb-open-party-picker")?.addEventListener("click", openPartyPickerModal);
-    $("nb-quick-add-party")?.addEventListener("click", () => {
-      openPartyFormModal(null, (newParty) => {
-        if (newParty && newParty.PartyID) {
-          state.draft.partyId = newParty.PartyID;
-        }
-        renderNewBill();
-      });
-    });
-
-    $("nb-add-item")?.addEventListener("click", () => {
-      state.draft.items.push(createEmptyItem(state.activeMode));
-      renderNewBill();
-    });
-
-    const itemsList = $("nb-items-list");
-    if (itemsList) {
-      itemsList.addEventListener("input", (e) => {
-        const field = e.target.dataset.itemField;
-        if (!field) return;
-        const card = e.target.closest("[data-item-id]");
-        if (!card) return;
-        const item = state.draft.items.find((it) => it.id === card.dataset.itemId);
-        if (!item) return;
-        item[field] = e.target.value;
-        updateDraftLiveTotals();
-      });
-      itemsList.addEventListener("change", (e) => {
-        const field = e.target.dataset.itemField;
-        if (!field) return;
-        const card = e.target.closest("[data-item-id]");
-        if (!card) return;
-        const item = state.draft.items.find((it) => it.id === card.dataset.itemId);
-        if (!item) return;
-        item[field] = e.target.value;
-        updateDraftLiveTotals();
-      });
-      itemsList.addEventListener("click", (e) => {
-        const rmBtn = e.target.closest("[data-remove-item]");
-        if (!rmBtn) return;
-        if (state.draft.items.length <= 1) return;
-        const rmId = rmBtn.dataset.removeItem;
-        state.draft.items = state.draft.items.filter((it) => it.id !== rmId);
-        renderNewBill();
-      });
-    }
-
-    $("nb-discount")?.addEventListener("input", (e) => {
-      state.draft.discount = e.target.value;
-      updateDraftLiveTotals();
-    });
-
-    dom.viewNewBill.querySelectorAll("[data-pay-status]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.draft.paymentType = btn.dataset.payStatus;
-        renderNewBill();
-      });
-    });
-
-    $("nb-partial-amt")?.addEventListener("input", (e) => {
-      state.draft.partialAmount = e.target.value;
-    });
-    $("nb-pay-mode")?.addEventListener("change", (e) => {
-      state.draft.paymentMode = e.target.value;
-    });
-    $("nb-notes")?.addEventListener("input", (e) => {
-      state.draft.notes = e.target.value;
-    });
-
-    $("nb-save-bill")?.addEventListener("click", handleSaveBill);
-  }
-
-  function openPartyPickerModal() {
-    const outMap = getPartyOutstandingMap();
-    const body = openModal({
-      title: "Select Party",
-      bodyHtml: `
-        <div style="display:flex;gap:8px;align-items:center;">
-          <div class="search-box" style="flex:1;">
-            ${ICONS.search}
-            <input type="text" id="picker-search" class="input" placeholder="Search name, phone${isGSTMode() ? ", GSTIN" : ""}…" autocomplete="off" />
-          </div>
-          <button type="button" class="btn btn-secondary" id="picker-add-new" style="padding:0 12px;">${ICONS.plus} New</button>
+      <div class="page-head">
+        <div>
+          <h2>${isEditing ? `Edit ${gst ? "Tax Invoice" : "Bill"}` : gst ? "New Tax Invoice" : "New Estimate / Bill"}</h2>
+          <small>${isEditing ? `Bill No: <strong>${esc(billNoDisplay)}</strong>` : `Next Bill No Preview: <strong>${esc(billNoDisplay)}</strong>`}</small>
         </div>
-        <div id="picker-list" class="picker-list"></div>
-      `
-    });
+      </div>
 
-    const listEl = body.querySelector("#picker-list");
-    const searchEl = body.querySelector("#picker-search");
+      <div class="nb-grid">
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <!-- Party & Date -->
+          <div class="card">
+            <div class="form-grid">
+              <div class="form-field party-combo">
+                <label>Select Party *</label>
+                <div class="party-combo-row">
+                  <input id="nb-party-search" type="text" class="input" placeholder="Search party name or phone..." value="${esc(d.partyQuery)}" autocomplete="off" />
+                  <button type="button" class="btn btn-secondary" id="nb-quick-add-party">+ Add</button>
+                </div>
+                <div id="nb-party-dropdown" class="party-dropdown hidden"></div>
+                ${
+                  calc.party
+                    ? `<div class="selected-party-chip">
+                        <div>
+                          <strong>${esc(calc.party.Name)}</strong>
+                          <div class="text-muted" style="font-size:12px;">
+                            ${esc(calc.party.Phone || "No phone")}
+                            ${gst && calc.party.GSTIN ? ` · GSTIN: ${esc(calc.party.GSTIN)}` : ""}
+                            ${gst && calc.party.State ? ` · ${esc(calc.party.State)} (${esc(calc.partyStateCode)})` : ""}
+                          </div>
+                        </div>
+                        <button type="button" class="btn btn-ghost btn-sm" id="nb-clear-party">Change</button>
+                      </div>`
+                    : ""
+                }
+              </div>
 
-    const drawList = (q) => {
-      const term = String(q || "").trim().toLowerCase();
-      const filtered = state.parties.filter((p) => {
-        if (!term) return true;
-        return p.Name.toLowerCase().includes(term)
-          || p.Phone.toLowerCase().includes(term)
-          || (isGSTMode() && p.GSTIN.toLowerCase().includes(term));
-      });
-      if (!filtered.length) {
-        listEl.innerHTML = `<div style="text-align:center;padding:20px;color:var(--text-muted);font-size:0.88rem;">No matching party found. Tap <strong>+ New</strong> to create one.</div>`;
-        return;
-      }
-      listEl.innerHTML = filtered.map((p) => {
-        const bal = outMap.get(p.PartyID)?.outstanding || 0;
-        const balClass = bal > 0.005 ? "bal-due" : (bal < -0.005 ? "bal-advance" : "bal-settled");
-        return `
-          <button type="button" class="picker-item" data-pick-party="${esc(p.PartyID)}">
-            <div style="min-width:0;flex:1;">
-              <div style="font-weight:700;font-size:0.93rem;">${esc(p.Name)}</div>
-              <div style="font-size:0.76rem;color:var(--text-muted);">
-                ${esc(p.Phone || "No phone")}${isGSTMode() && p.GSTIN ? " • " + esc(p.GSTIN) : ""}${isGSTMode() && p.State ? " • " + esc(p.State) : ""}
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="nb-date">Bill Date</label>
+                  <input id="nb-date" type="date" class="input" value="${esc(d.billDate)}" />
+                </div>
+                <div class="form-field">
+                  <label>${isEditing ? "Bill No (Locked)" : "Bill No (Auto)"}</label>
+                  <input type="text" class="input" value="${esc(billNoDisplay)}" readonly style="background:#F8FAFC;font-weight:700;" />
+                </div>
               </div>
             </div>
-            <div style="text-align:right;flex-shrink:0;">
-              <div style="font-size:0.68rem;color:var(--text-muted);font-weight:700;">BAL</div>
-              <div class="${balClass} num" style="font-weight:800;font-size:0.9rem;">${esc(fmtINR(bal))}</div>
-            </div>
-          </button>
-        `;
-      }).join("");
-    };
+          </div>
 
-    drawList("");
-    searchEl.addEventListener("input", (e) => drawList(e.target.value));
-    listEl.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-pick-party]");
-      if (!btn) return;
-      state.draft.partyId = btn.dataset.pickParty;
-      closeModal();
-      renderNewBill();
+          <!-- Line Items -->
+          <div class="card">
+            <div class="card-head">
+              <h3>Items</h3>
+              <button type="button" class="btn btn-secondary btn-sm" id="nb-add-item">+ Add Item</button>
+            </div>
+            <div class="items-stack" id="nb-items-stack">${itemsHtml}</div>
+          </div>
+
+          ${
+            gst
+              ? `
+          <!-- Optional Transport / Challan Details Accordion (GST Mode) -->
+          <details class="transport-accordion" id="nb-transport-acc" ${d.transportOpen ? "open" : ""}>
+            <summary>Transport / Challan Details (Optional)</summary>
+            <div class="transport-accordion-body">
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="ex-challan-no">Challan No</label>
+                  <input id="ex-challan-no" data-extra-field="ChallanNo" type="text" class="input" placeholder="e.g. CH-101" value="${esc(d.extra.ChallanNo || "")}" />
+                </div>
+                <div class="form-field">
+                  <label for="ex-challan-date">Challan Date</label>
+                  <input id="ex-challan-date" data-extra-field="ChallanDate" type="date" class="input" value="${esc(d.extra.ChallanDate || "")}" />
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="ex-eway">E-Way Bill No.</label>
+                <input id="ex-eway" data-extra-field="EWayBillNo" type="text" class="input" placeholder="12-digit E-Way Bill number" value="${esc(d.extra.EWayBillNo || "")}" />
+              </div>
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="ex-transport">Transport Name</label>
+                  <input id="ex-transport" data-extra-field="Transport" type="text" class="input" placeholder="e.g. VRL Logistics" value="${esc(d.extra.Transport || "")}" />
+                </div>
+                <div class="form-field">
+                  <label for="ex-transport-id">Transport ID / Vehicle</label>
+                  <input id="ex-transport-id" data-extra-field="TransportID" type="text" class="input" placeholder="GSTIN / RJ14AB1234" value="${esc(d.extra.TransportID || "")}" />
+                </div>
+              </div>
+            </div>
+          </details>`
+              : ""
+          }
+
+          <!-- Notes -->
+          <div class="card">
+            <div class="form-field">
+              <label for="nb-notes">Notes / Remarks <span class="label-hint">(optional)</span></label>
+              <textarea id="nb-notes" class="textarea" placeholder="Delivery note, PO number, or remarks...">${esc(d.notes)}</textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Summary & Payment Sticky Column -->
+        <div class="nb-summary-sticky card">
+          <div class="card-head">
+            <h3>Bill Summary</h3>
+          </div>
+          <div id="nb-summary-body">${renderDraftSummaryInner(calc, paidPreview)}</div>
+
+          <div class="form-field" style="margin-top:16px;">
+            <label>Payment at Creation</label>
+            <div class="segmented">
+              <button type="button" class="seg-btn ${d.paymentType === "unpaid" ? "active" : ""}" data-pay-type="unpaid">Unpaid</button>
+              <button type="button" class="seg-btn ${d.paymentType === "partial" ? "active" : ""}" data-pay-type="partial">Partial Paid</button>
+              <button type="button" class="seg-btn ${d.paymentType === "full" ? "active" : ""}" data-pay-type="full">Full Paid</button>
+            </div>
+          </div>
+
+          <div id="nb-pay-details" class="form-grid" style="margin-top:12px;">
+            ${
+              d.paymentType === "partial"
+                ? `<div class="form-field">
+                    <label for="nb-partial-amt">Amount Received Now (₹)</label>
+                    <input id="nb-partial-amt" type="number" step="any" min="0" class="input" placeholder="0.00" value="${esc(d.partialAmount)}" />
+                  </div>`
+                : ""
+            }
+            ${
+              d.paymentType !== "unpaid"
+                ? `<div class="form-field">
+                    <label for="nb-pay-mode">Payment Mode</label>
+                    <select id="nb-pay-mode" class="select">
+                      ${["Cash", "UPI", "Bank"].map((m) => `<option value="${m}" ${d.paymentMode === m ? "selected" : ""}>${m}</option>`).join("")}
+                    </select>
+                  </div>`
+                : ""
+            }
+          </div>
+
+          <button type="button" class="btn btn-primary btn-block btn-lg" id="nb-save-btn" style="margin-top:16px;">
+            ${isEditing ? "Update Bill" : `Save ${gst ? "Tax Invoice" : "Bill"}`} (${esc(fmtINR(calc.grandTotal))})
+          </button>
+        </div>
+      </div>
+    `;
+
+    bindNewBillEvents(container);
+  }
+
+  function renderDraftSummaryInner(calc, paidPreview) {
+    const due = Math.max(0, calc.grandTotal - paidPreview);
+    if (isGSTMode()) {
+      const stateInfo =
+        calc.bizStateCode && calc.partyStateCode
+          ? calc.isInterState
+            ? `Inter-State (${calc.bizStateCode} &rarr; ${calc.partyStateCode}) · IGST`
+            : `Intra-State (${calc.bizStateCode} &rarr; ${calc.partyStateCode}) · CGST + SGST`
+          : "Set Shop & Party State Code in Settings for auto IGST";
+      return `
+        <div class="tax-mode-pill">${stateInfo}</div>
+        <div class="summary-rows">
+          <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green" id="nb-total-disc-val">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
+          <div class="summary-row"><span class="text-muted">Taxable Amount</span><strong id="nb-taxable-val">${esc(fmtINR(calc.taxableAmount))}</strong></div>
+          ${
+            calc.isInterState
+              ? `<div class="summary-row"><span class="text-muted">IGST</span><span id="nb-igst-val">${esc(fmtINR(calc.igst))}</span></div>`
+              : `<div class="summary-row"><span class="text-muted">CGST</span><span id="nb-cgst-val">${esc(fmtINR(calc.cgst))}</span></div>
+                 <div class="summary-row"><span class="text-muted">SGST</span><span id="nb-sgst-val">${esc(fmtINR(calc.sgst))}</span></div>`
+          }
+          <div class="summary-row"><span class="text-muted">Round Off</span><span id="nb-roundoff-val">${calc.roundOff >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.roundOff)))}</span></div>
+          <div class="summary-row total"><span>Grand Total</span><span id="nb-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
+          ${paidPreview > 0 ? `<div class="summary-row"><span class="text-green">Paid Now</span><strong class="text-green" id="nb-paid-val">${esc(fmtINR(paidPreview))}</strong></div>` : ""}
+          <div class="summary-row"><span class="text-muted">Balance Due</span><strong id="nb-due-val" class="${due > 0 ? "text-red" : "text-green"}">${esc(fmtINR(due))}</strong></div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="summary-rows">
+        <div class="summary-row"><span class="text-muted">Sub Total (After Item Disc)</span><strong id="nb-subtotal-val">${esc(fmtINR(calc.subTotal))}</strong></div>
+        <div class="summary-row">
+          <label for="nb-discount" class="text-muted" style="font-size:13.5px;">Extra Bill Disc (₹)</label>
+          <input id="nb-discount" type="number" step="any" min="0" class="input" style="width:120px;min-height:36px;padding:5px 9px;text-align:right;" value="${esc(ws.draft.discount)}" placeholder="0" />
+        </div>
+        <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green" id="nb-total-disc-val">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
+        <div class="summary-row total"><span>Grand Total</span><span id="nb-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
+        ${paidPreview > 0 ? `<div class="summary-row"><span class="text-green">Paid Now</span><strong class="text-green" id="nb-paid-val">${esc(fmtINR(paidPreview))}</strong></div>` : ""}
+        <div class="summary-row"><span class="text-muted">Balance Due</span><strong id="nb-due-val" class="${due > 0 ? "text-red" : "text-green"}">${esc(fmtINR(due))}</strong></div>
+      </div>
+    `;
+  }
+
+  function bindDiscountInput(container) {
+    const discInp = container.querySelector("#nb-discount");
+    if (!discInp || discInp.dataset.bound) return;
+    discInp.dataset.bound = "1";
+    discInp.addEventListener("input", (e) => {
+      ws.draft.discount = e.target.value;
+      const nextCalc = calculateDraft();
+      const d = ws.draft;
+      const nextPaid =
+        d.paymentType === "full"
+          ? nextCalc.grandTotal
+          : d.paymentType === "partial"
+          ? Math.min(nextCalc.grandTotal, Math.max(0, round2(d.partialAmount)))
+          : 0;
+      const due = Math.max(0, nextCalc.grandTotal - nextPaid);
+      const tdEl = container.querySelector("#nb-total-disc-val");
+      if (tdEl) tdEl.textContent = `${nextCalc.totalDiscount > 0 ? "- " : ""}${fmtINR(nextCalc.totalDiscount)}`;
+      const gtEl = container.querySelector("#nb-grand-total-val");
+      if (gtEl) gtEl.textContent = fmtINR(nextCalc.grandTotal);
+      const dueEl = container.querySelector("#nb-due-val");
+      if (dueEl) {
+        dueEl.textContent = fmtINR(due);
+        dueEl.className = due > 0 ? "text-red" : "text-green";
+      }
+      const saveBtn = container.querySelector("#nb-save-btn");
+      if (saveBtn) {
+        saveBtn.textContent = `${ws.draft.editingBillId ? "Update Bill" : "Save Bill"} (${fmtINR(nextCalc.grandTotal)})`;
+      }
     });
-    body.querySelector("#picker-add-new").addEventListener("click", () => {
-      closeModal();
-      openPartyFormModal(null, (newParty) => {
-        if (newParty && newParty.PartyID) state.draft.partyId = newParty.PartyID;
-        renderNewBill();
+  }
+
+  function refreshNewBillTotalsOnly(container) {
+    const calc = calculateDraft();
+    const d = ws.draft;
+    const paidPreview =
+      d.paymentType === "full"
+        ? calc.grandTotal
+        : d.paymentType === "partial"
+        ? Math.min(calc.grandTotal, Math.max(0, round2(d.partialAmount)))
+        : 0;
+
+    // Update each line preview & percentage discount hint
+    container.querySelectorAll(".item-editor-card").forEach((card) => {
+      const idx = Number(card.dataset.itemIdx);
+      const lc = calc.itemsCalc[idx];
+      if (!lc) return;
+      const hint = card.querySelector(`[data-disc-hint="${idx}"]`);
+      if (hint) {
+        hint.textContent =
+          lc.discountType === "%" && lc.discount > 0 ? `= ${fmtINR(lc.discount)} off` : "";
+      }
+      const preview = card.querySelector(".item-line-preview");
+      if (!preview) return;
+      if (isGSTMode()) {
+        preview.innerHTML = `<span>Taxable: ${esc(fmtINR(lc.taxable))}</span><span>Tax: ${esc(fmtINR(lc.taxAmount))}</span><strong>Total: ${esc(fmtINR(lc.total))}</strong>`;
+      } else {
+        preview.innerHTML = `<span>${lc.discount > 0 ? `After Disc (-${esc(fmtINR(lc.discount))})` : "Line Amount"}</span><strong>${esc(fmtINR(lc.total))}</strong>`;
+      }
+    });
+
+    // Update summary without losing focus on discount input
+    const activeId = document.activeElement ? document.activeElement.id : "";
+    const sumBody = container.querySelector("#nb-summary-body");
+    if (sumBody && activeId !== "nb-discount") {
+      sumBody.innerHTML = renderDraftSummaryInner(calc, paidPreview);
+      bindDiscountInput(container);
+    }
+    const saveBtn = container.querySelector("#nb-save-btn");
+    if (saveBtn) {
+      saveBtn.textContent = `${d.editingBillId ? "Update Bill" : `Save ${isGSTMode() ? "Tax Invoice" : "Bill"}`} (${fmtINR(calc.grandTotal)})`;
+    }
+  }
+
+  function bindNewBillEvents(container) {
+    const cancelEditBtn = container.querySelector("#nb-cancel-edit");
+    if (cancelEditBtn) {
+      cancelEditBtn.addEventListener("click", () => {
+        ws.draft = createEmptyDraft(ws.activeMode);
+        renderNewBillView(container);
+        showToast("Edit cancelled.", "info");
+      });
+    }
+    const pSearch = container.querySelector("#nb-party-search");
+    const pDrop = container.querySelector("#nb-party-dropdown");
+
+    function renderPartyDrop(query) {
+      const q = String(query || "").trim().toLowerCase();
+      const hits = ws.parties.filter(
+        (p) =>
+          !q ||
+          p.Name.toLowerCase().includes(q) ||
+          p.Phone.toLowerCase().includes(q) ||
+          (isGSTMode() && p.GSTIN.toLowerCase().includes(q))
+      );
+      if (hits.length === 0) {
+        pDrop.innerHTML = `<div style="padding:12px;font-size:13px;color:#64748B;">No matching party. Tap <strong>+ Add</strong> to create one.</div>`;
+      } else {
+        pDrop.innerHTML = hits
+          .slice(0, 30)
+          .map(
+            (p) => `
+            <button type="button" class="party-opt" data-pick-party="${esc(p.PartyID)}">
+              <div>
+                <strong>${esc(p.Name)}</strong>
+                <small>${esc(p.Phone || "No phone")}${isGSTMode() && p.State ? ` · ${esc(p.State)}` : ""}</small>
+              </div>
+              <span style="font-size:12px;color:#1D4ED8;font-weight:700;">Select</span>
+            </button>`
+          )
+          .join("");
+        pDrop.querySelectorAll("[data-pick-party]").forEach((opt) => {
+          opt.addEventListener("click", () => {
+            const p = findPartyById(opt.dataset.pickParty);
+            if (!p) return;
+            ws.draft.partyId = p.PartyID;
+            ws.draft.partyQuery = p.Name;
+            pDrop.classList.add("hidden");
+            renderNewBillView(container);
+          });
+        });
+      }
+      pDrop.classList.remove("hidden");
+    }
+
+    pSearch.addEventListener("focus", () => renderPartyDrop(pSearch.value));
+    pSearch.addEventListener("input", (e) => {
+      ws.draft.partyQuery = e.target.value;
+      renderPartyDrop(e.target.value);
+    });
+
+    const clearParty = container.querySelector("#nb-clear-party");
+    if (clearParty) {
+      clearParty.addEventListener("click", () => {
+        ws.draft.partyId = "";
+        ws.draft.partyQuery = "";
+        renderNewBillView(container);
+      });
+    }
+
+    container.querySelector("#nb-quick-add-party").addEventListener("click", () => {
+      openPartyFormModal(null, (savedParty) => {
+        if (savedParty) {
+          ws.draft.partyId = savedParty.PartyID;
+          ws.draft.partyQuery = savedParty.Name;
+        }
+        renderNewBillView(container);
       });
     });
 
-    setTimeout(() => searchEl.focus(), 120);
+    container.querySelector("#nb-date").addEventListener("change", (e) => {
+      ws.draft.billDate = e.target.value || getTodayISO();
+    });
+
+    container.querySelector("#nb-notes").addEventListener("input", (e) => {
+      ws.draft.notes = e.target.value;
+    });
+
+    container.querySelector("#nb-add-item").addEventListener("click", () => {
+      ws.draft.items.push(createEmptyItem(ws.activeMode));
+      renderNewBillView(container);
+    });
+
+    container.querySelectorAll("[data-rem-item]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.remItem);
+        if (ws.draft.items.length > 1) {
+          ws.draft.items.splice(idx, 1);
+          renderNewBillView(container);
+        }
+      });
+    });
+
+    container.querySelectorAll("[data-it-field]").forEach((inp) => {
+      const evName = inp.tagName === "SELECT" ? "change" : "input";
+      inp.addEventListener(evName, (e) => {
+        const idx = Number(inp.dataset.idx);
+        const field = inp.dataset.itField;
+        if (ws.draft.items[idx]) {
+          ws.draft.items[idx][field] = e.target.value;
+          refreshNewBillTotalsOnly(container);
+        }
+      });
+    });
+
+    bindDiscountInput(container);
+
+    container.querySelectorAll("[data-pay-type]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ws.draft.paymentType = btn.dataset.payType;
+        renderNewBillView(container);
+      });
+    });
+
+    const partialInp = container.querySelector("#nb-partial-amt");
+    if (partialInp) {
+      partialInp.addEventListener("input", (e) => {
+        ws.draft.partialAmount = e.target.value;
+        refreshNewBillTotalsOnly(container);
+      });
+    }
+
+    const modeSel = container.querySelector("#nb-pay-mode");
+    if (modeSel) {
+      modeSel.addEventListener("change", (e) => {
+        ws.draft.paymentMode = e.target.value;
+      });
+    }
+
+    const transportAcc = container.querySelector("#nb-transport-acc");
+    if (transportAcc) {
+      transportAcc.addEventListener("toggle", () => {
+        ws.draft.transportOpen = transportAcc.open;
+      });
+    }
+    container.querySelectorAll("[data-extra-field]").forEach((inp) => {
+      const evName = inp.type === "date" ? "change" : "input";
+      inp.addEventListener(evName, (e) => {
+        if (!ws.draft.extra) ws.draft.extra = {};
+        ws.draft.extra[inp.dataset.extraField] = e.target.value;
+      });
+    });
+
+    container.querySelector("#nb-save-btn").addEventListener("click", () => handleSaveBill(container));
   }
 
-  async function handleSaveBill() {
-    const saveBtn = $("nb-save-bill");
-    if (!saveBtn || saveBtn.disabled) return;
+  async function handleSaveBill(container) {
+    const gst = isGSTMode();
+    const d = ws.draft;
+    const calc = calculateDraft();
 
-    const d = state.draft;
-    const calc = calculateDraftTotals();
     if (!calc.party) {
-      showToast("Please select a party first.", "error");
+      showToast("Please select or add a party first.", "error");
       return;
     }
 
-    const validItems = calc.items.filter((it) => it.name && it.qty > 0);
-    if (!validItems.length) {
-      showToast("Add at least one valid item with name and quantity.", "error");
-      return;
-    }
-    if (calc.grandTotal <= 0) {
-      showToast("Grand Total must be greater than ₹0.", "error");
+    const validItems = calc.itemsCalc.filter((it) => String(it.name || "").trim() && it.qty > 0 && it.rate >= 0);
+    if (validItems.length === 0) {
+      showToast("Please add at least one item with name and quantity.", "error");
       return;
     }
 
     let paidAtCreation = 0;
     let status = "Unpaid";
-    let paymentMode = "";
-
     if (d.paymentType === "full") {
       paidAtCreation = calc.grandTotal;
       status = "Paid";
-      paymentMode = d.paymentMode || "Cash";
     } else if (d.paymentType === "partial") {
-      paidAtCreation = round2(d.partialAmount);
+      paidAtCreation = Math.min(calc.grandTotal, Math.max(0, round2(d.partialAmount)));
       if (paidAtCreation <= 0) {
-        showToast("Enter the partial amount received (greater than ₹0).", "error");
+        showToast("Enter the partial payment amount received, or switch to Unpaid.", "error");
         return;
       }
-      if (paidAtCreation >= calc.grandTotal) {
-        paidAtCreation = calc.grandTotal;
-        status = "Paid";
-        showToast("Adjusted to Full Paid (equal to bill total).", "info");
-      } else {
-        status = "Partial";
-      }
-      paymentMode = d.paymentMode || "Cash";
+      status = paidAtCreation >= calc.grandTotal ? "Paid" : "Partial";
     }
+    const paymentMode = paidAtCreation > 0 ? d.paymentMode || "Cash" : "";
 
     let payload;
-    if (isGSTMode()) {
+    if (gst) {
       const partyStateDisplay = calc.party.State
-        ? `${calc.party.State}${calc.party.StateCode ? ` (${calc.party.StateCode})` : ""}`
-        : (calc.party.StateCode || "");
+        ? `${calc.party.State}${calc.partyStateCode ? ` (${calc.partyStateCode})` : ""}`
+        : "";
+      const extraObj = {};
+      if (d.extra) {
+        ["ChallanNo", "ChallanDate", "EWayBillNo", "Transport", "TransportID"].forEach((k) => {
+          const val = String(d.extra[k] || "").trim();
+          if (val) extraObj[k] = val;
+        });
+      }
       payload = {
         BillDate: d.billDate || getTodayISO(),
         PartyID: calc.party.PartyID,
@@ -1657,15 +2923,21 @@
         PartyGSTIN: calc.party.GSTIN,
         PartyState: partyStateDisplay,
         ItemsJSON: validItems.map((it) => ({
-          name: it.name,
-          hsn: it.hsn,
+          name: String(it.name).trim(),
+          hsn: String(it.hsn || "").trim(),
           qty: it.qty,
+          unit: it.unit || "NOS",
           rate: it.rate,
+          discountValue: it.discountValue,
+          discountType: it.discountType,
+          discount: it.discount,
           gstRate: it.gstRate,
           taxable: it.taxable,
           taxAmount: it.taxAmount,
           total: it.total
         })),
+        ExtraJSON: Object.keys(extraObj).length > 0 ? JSON.stringify(extraObj) : "",
+        TotalDiscount: calc.totalDiscount,
         TaxableAmount: calc.taxableAmount,
         CGST: calc.cgst,
         SGST: calc.sgst,
@@ -1684,13 +2956,18 @@
         PartyName: calc.party.Name,
         PartyPhone: calc.party.Phone,
         ItemsJSON: validItems.map((it) => ({
-          name: it.name,
+          name: String(it.name).trim(),
           qty: it.qty,
+          unit: it.unit || "NOS",
           rate: it.rate,
+          discountValue: it.discountValue,
+          discountType: it.discountType,
+          discount: it.discount,
           total: it.total
         })),
         SubTotal: calc.subTotal,
         Discount: calc.discount,
+        TotalDiscount: calc.totalDiscount,
         GrandTotal: calc.grandTotal,
         PaidAtCreation: paidAtCreation,
         PaymentMode: paymentMode,
@@ -1699,621 +2976,618 @@
       };
     }
 
+    const isEditing = Boolean(d.editingBillId);
+    if (isEditing) {
+      payload.BillID = d.editingBillId;
+      payload.BillNo = d.editingBillNo;
+    }
+
+    const saveBtn = container.querySelector("#nb-save-btn");
     saveBtn.disabled = true;
-    const origHtml = saveBtn.innerHTML;
-    saveBtn.innerHTML = `<span class="spinner"></span> Saving Bill…`;
+    saveBtn.innerHTML = `<span class="spinner"></span> ${isEditing ? "Updating Bill..." : `Saving ${gst ? "Tax Invoice" : "Bill"}...`}`;
 
     try {
-      const postRes = await apiPost("saveBill", payload);
-      const prevIds = new Set(state.bills.map((b) => b.BillID || b.BillNo));
+      const prevIds = new Set(ws.bills.map((b) => b.BillID || b.BillNo));
+      const postRes = await wsPost("saveBill", payload);
 
-      // Re-sync so we receive backend-assigned BillNo, BillID, NextInvoiceNo & auto-logged Payment row!
+      // Optimistically apply edited bill & payment sync if backend returned them
+      if (isEditing) {
+        const retBillObj = (postRes && (postRes.bill || (postRes.data && postRes.data.bill))) || null;
+        const patchedBill = normalizeBill({ ...payload, ...(retBillObj || {}), BillID: d.editingBillId, BillNo: d.editingBillNo });
+        const bIdx = ws.bills.findIndex((b) => b.BillID === d.editingBillId || b.BillNo === d.editingBillNo);
+        if (bIdx >= 0) ws.bills[bIdx] = patchedBill;
+
+        if (postRes && postRes.deletedPaymentId) {
+          const delId = normId(postRes.deletedPaymentId);
+          ws.payments = ws.payments.filter((p) => p.PaymentID !== delId);
+        }
+        if (postRes && (postRes.payment || (postRes.data && postRes.data.payment))) {
+          const syncedPay = normalizePayment(postRes.payment || postRes.data.payment);
+          const pIdx = ws.payments.findIndex((p) => p.PaymentID === syncedPay.PaymentID);
+          if (pIdx >= 0) ws.payments[pIdx] = syncedPay;
+          else ws.payments.push(syncedPay);
+        }
+        persistWorkspaceCache();
+      }
+
+      // Re-sync so backend-assigned BillNo, BillID, NextInvoiceNo & auto-logged Payment row arrive cleanly!
       await syncData({ silent: true });
 
-      // Locate saved bill cleanly
-      const returnedBillNo = postRes.BillNo || (postRes.bill && postRes.bill.BillNo) || (postRes.data && postRes.data.BillNo) || "";
-      let savedBill = null;
-      if (returnedBillNo) {
-        savedBill = state.bills.find((b) => b.BillNo === String(returnedBillNo));
-      }
-      if (!savedBill) {
-        savedBill = state.bills.find((b) => !prevIds.has(b.BillID || b.BillNo) && b.PartyID === payload.PartyID);
-      }
-      if (!savedBill) {
-        savedBill = normalizeBill({
-          ...payload,
-          BillNo: returnedBillNo || getNextBillPreview()
-        });
-      }
+      const retBillNo = String(
+        (isEditing ? d.editingBillNo : "") ||
+          postRes.BillNo ||
+          (postRes.bill && postRes.bill.BillNo) ||
+          (postRes.data && postRes.data.BillNo) ||
+          ""
+      );
+      const matched =
+        (isEditing && ws.bills.find((b) => b.BillID === d.editingBillId || b.BillNo === d.editingBillNo)) ||
+        (retBillNo && ws.bills.find((b) => b.BillNo === retBillNo)) ||
+        ws.bills.find((b) => !prevIds.has(b.BillID || b.BillNo) && b.PartyID === payload.PartyID) ||
+        null;
 
-      // Reset draft cleanly for next bill
-      state.draft = createEmptyDraft(state.activeMode);
-      renderNewBill();
-      openBillSuccessModal(savedBill);
+      // Build immutable snapshot merging backend IDs/BillNo with guaranteed payload ItemsJSON, ExtraJSON, TotalDiscount & Party fields
+      const matchedItems =
+        matched && Array.isArray(matched.ItemsJSON) && matched.ItemsJSON.length > 0
+          ? matched.ItemsJSON
+          : payload.ItemsJSON;
+      const savedBill = JSON.parse(
+        JSON.stringify(
+          enrichBillForPdf(
+            normalizeBill({
+              ...payload,
+              ...(matched || {}),
+              PartyAddress: (calc.party && calc.party.Address) || "",
+              ItemsJSON: matchedItems,
+              ExtraJSON: (matched && matched.ExtraJSON) || payload.ExtraJSON || "",
+              TotalDiscount:
+                matched && matched.TotalDiscount > 0
+                  ? matched.TotalDiscount
+                  : payload.TotalDiscount || 0,
+              BillNo: (matched && matched.BillNo) || retBillNo || getNextBillPreview()
+            })
+          )
+        )
+      );
+
+      ws.draft = createEmptyDraft(ws.activeMode);
+      if (ws.currentTab === "new-bill") renderActiveView();
+      openBillSuccessModal(savedBill, isEditing);
     } catch (err) {
-      showToast(err.message || "Could not save bill.", "error");
-      saveBtn.disabled = false;
-      saveBtn.innerHTML = origHtml;
+      if (err && err.isAuthLock) return;
+      showToast((err && err.message) || (isEditing ? "Failed to update bill." : "Failed to save bill."), "error");
+      if (saveBtn && saveBtn.isConnected) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = `${isEditing ? "Update Bill" : `Save ${gst ? "Tax Invoice" : "Bill"}`} (${fmtINR(calc.grandTotal)})`;
+      }
     }
   }
 
-  function openBillSuccessModal(bill) {
-    const balance = cleanZero(Math.max(0, bill.GrandTotal - bill.PaidAtCreation));
+  function openBillSuccessModal(bill, isUpdated = false) {
     const body = openModal({
-      title: "Bill Saved",
+      title: isUpdated ? "Bill Updated Successfully!" : "Bill Saved Successfully!",
       bodyHtml: `
-        <div class="success-hero">
-          <div class="success-icon">${ICONS.check}</div>
-          <h4>${esc(bill.BillNo || "Invoice")} Created!</h4>
-          <p>Saved to Google Sheets${bill.PaidAtCreation > 0 ? " & payment logged automatically" : ""}.</p>
-        </div>
-        <div class="success-details">
-          <div class="summary-row"><span>Party</span><strong>${esc(bill.PartyName)}</strong></div>
-          <div class="summary-row"><span>Date</span><strong>${esc(fmtDateShort(bill.BillDate))}</strong></div>
-          <div class="summary-row"><span>Grand Total</span><strong class="num" style="color:var(--primary);font-size:1.05rem;">${esc(fmtINR(bill.GrandTotal))}</strong></div>
-          <div class="summary-row"><span>Paid at Creation</span><strong class="num" style="color:var(--success);">${esc(fmtINR(bill.PaidAtCreation))}</strong></div>
-          ${balance > 0 ? `<div class="summary-row"><span>Balance Due</span><strong class="num" style="color:var(--danger);">${esc(fmtINR(balance))}</strong></div>` : ""}
-        </div>
-        <div class="form-grid" style="gap:9px;">
-          <button type="button" class="btn btn-primary btn-block" id="suc-pdf">${ICONS.pdf} Download A4 PDF</button>
-          <button type="button" class="btn btn-whatsapp btn-block" id="suc-wa">${ICONS.whatsapp} Send on WhatsApp</button>
-          <div class="modal-footer-actions" style="margin-top:0;">
-            <button type="button" class="btn btn-outline" id="suc-another">+ New Bill</button>
-            <button type="button" class="btn btn-secondary" id="suc-bills">View Bills</button>
+        <div style="text-align:center;padding:8px 0 14px;">
+          <div class="lock-icon-circle lock-icon-green" style="width:54px;height:54px;">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="20 6 9 17 4 12"/></svg>
           </div>
+          <div style="font-size:19px;font-weight:800;">${esc(bill.BillNo)}</div>
+          <div class="text-muted" style="font-size:14px;">${esc(bill.PartyName)} &bull; <strong>${esc(fmtINR(bill.GrandTotal))}</strong></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:9px;">
+          <button type="button" class="btn btn-primary btn-block" id="bs-pdf">Download A4 PDF</button>
+          <button type="button" class="btn btn-whatsapp btn-block" id="bs-wa">Share on WhatsApp</button>
+          <button type="button" class="btn btn-secondary btn-block" id="bs-new">Create Another Bill</button>
+          <button type="button" class="btn btn-ghost btn-block" id="bs-history">Go to Bills History</button>
         </div>
       `
     });
-
-    body.querySelector("#suc-pdf").addEventListener("click", () => handleDownloadBillPdf(bill));
-    body.querySelector("#suc-wa").addEventListener("click", () => openWhatsApp(bill.PartyPhone, buildBillWhatsAppText(bill)));
-    body.querySelector("#suc-another").addEventListener("click", () => closeModal());
-    body.querySelector("#suc-bills").addEventListener("click", () => {
-      closeModal();
-      navigateTo("bills");
+    body.querySelector("#bs-pdf").addEventListener("click", () => triggerBillPdf(bill));
+    body.querySelector("#bs-wa").addEventListener("click", () => shareBillWhatsApp(bill));
+    body.querySelector("#bs-new").addEventListener("click", () => closeModal(true));
+    body.querySelector("#bs-history").addEventListener("click", () => {
+      closeModal(true);
+      switchTab("bills");
     });
   }
 
-  /* ---------------------------------------------------------
-     VIEW 3: PARTIES & OUTSTANDING
-     --------------------------------------------------------- */
-  function renderParties() {
-    dom.viewParties.innerHTML = `
-      <div class="section-heading">
-        <h2>Parties &amp; Outstanding</h2>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-add-party">${ICONS.plus} Add Party</button>
+  /* ---- 3. PARTIES & OUTSTANDING ---- */
+  function renderPartiesView(container) {
+    const outMap = getPartyOutstandingMap();
+    let totalDue = 0;
+    let pendingCount = 0;
+    let settledCount = 0;
+    ws.parties.forEach((p) => {
+      const rec = outMap.get(p.PartyID) || { outstanding: 0 };
+      if (rec.outstanding > 0.004) {
+        totalDue = round2(totalDue + rec.outstanding);
+        pendingCount += 1;
+      } else {
+        settledCount += 1;
+      }
+    });
+
+    const q = ws.partySearch.trim().toLowerCase();
+    const filtered = ws.parties
+      .filter((p) => {
+        const out = (outMap.get(p.PartyID) || { outstanding: 0 }).outstanding;
+        if (ws.partyFilter === "pending" && out <= 0.004) return false;
+        if (ws.partyFilter === "settled" && out > 0.004) return false;
+        if (!q) return true;
+        return (
+          p.Name.toLowerCase().includes(q) ||
+          p.Phone.toLowerCase().includes(q) ||
+          (isGSTMode() && p.GSTIN.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => {
+        const oa = (outMap.get(a.PartyID) || { outstanding: 0 }).outstanding;
+        const ob = (outMap.get(b.PartyID) || { outstanding: 0 }).outstanding;
+        if (ob !== oa) return ob - oa;
+        return a.Name.localeCompare(b.Name);
+      });
+
+    container.innerHTML = `
+      <div class="page-head">
+        <div>
+          <h2>Parties &amp; Outstanding</h2>
+          <small>Total Pending Receivable: <strong class="text-red">${esc(fmtINR(totalDue))}</strong></small>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="pt-add-btn">+ Add Party</button>
       </div>
 
-      <div class="search-box">
-        ${ICONS.search}
-        <input id="parties-search-input" type="text" class="input" placeholder="Search party name or phone…" value="${esc(state.partySearch)}" />
+      <div class="toolbar">
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="pt-search" type="search" class="input" placeholder="Search party name or phone..." value="${esc(ws.partySearch)}" />
+        </div>
+        <div class="filter-pills">
+          <button type="button" class="pill-btn ${ws.partyFilter === "all" ? "active" : ""}" data-pfilter="all">All (${ws.parties.length})</button>
+          <button type="button" class="pill-btn ${ws.partyFilter === "pending" ? "active" : ""}" data-pfilter="pending">Pending Udhaar (${pendingCount})</button>
+          <button type="button" class="pill-btn ${ws.partyFilter === "settled" ? "active" : ""}" data-pfilter="settled">Settled (${settledCount})</button>
+        </div>
       </div>
 
-      <div class="pill-row">
-        <button type="button" class="filter-pill ${state.partyFilter === "all" ? "active" : ""}" data-party-filter="all">All Parties</button>
-        <button type="button" class="filter-pill ${state.partyFilter === "pending" ? "active" : ""}" data-party-filter="pending">Pending Udhaar</button>
-        <button type="button" class="filter-pill ${state.partyFilter === "settled" ? "active" : ""}" data-party-filter="settled">Settled</button>
-      </div>
-
-      <div id="parties-summary-strip" class="filter-summary-strip"></div>
-      <div id="parties-list-wrap" class="list-stack"></div>
+      ${
+        filtered.length === 0
+          ? `<div class="empty-state"><h3>No parties found</h3><p>${ws.parties.length === 0 ? "Add your first customer/party to track bills and outstanding." : "Try clearing your search or switching filter."}</p><button type="button" class="btn btn-primary" id="pt-empty-add">+ Add Party</button></div>`
+          : `<div class="list-stack">
+              ${filtered
+                .map((p) => {
+                  const rec = outMap.get(p.PartyID) || { billed: 0, paid: 0, outstanding: 0 };
+                  const dueClass = rec.outstanding > 0.004 ? "text-red" : "text-green";
+                  return `
+                    <div class="party-row-card" data-open-party="${esc(p.PartyID)}">
+                      <div class="row-main">
+                        <div>
+                          <div class="row-title">${esc(p.Name)}</div>
+                          <div class="row-sub">
+                            ${esc(p.Phone || "No phone")}
+                            ${isGSTMode() && p.State ? ` · ${esc(p.State)}` : ""}
+                          </div>
+                        </div>
+                        <div class="row-amount">
+                          <strong class="${dueClass}">${esc(fmtINR(Math.abs(rec.outstanding)))}${rec.outstanding < -0.004 ? " Cr" : ""}</strong>
+                          <small>${rec.outstanding > 0.004 ? "Pending Due" : rec.outstanding < -0.004 ? "Advance" : "Settled"}</small>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>`
+      }
     `;
 
-    $("btn-add-party").addEventListener("click", () => openPartyFormModal(null, () => renderParties()));
-    $("parties-search-input").addEventListener("input", (e) => {
-      state.partySearch = e.target.value;
-      updatePartiesList();
+    $("pt-add-btn").addEventListener("click", () => openPartyFormModal(null, () => renderActiveView()));
+    const emptyAdd = $("pt-empty-add");
+    if (emptyAdd) emptyAdd.addEventListener("click", () => openPartyFormModal(null, () => renderActiveView()));
+
+    const sInp = $("pt-search");
+    sInp.addEventListener("input", (e) => {
+      ws.partySearch = e.target.value;
+      const pos = e.target.selectionStart;
+      renderPartiesView(container);
+      const n = $("pt-search");
+      if (n) {
+        n.focus();
+        if (typeof pos === "number") n.setSelectionRange(pos, pos);
+      }
     });
-    dom.viewParties.querySelectorAll("[data-party-filter]").forEach((btn) => {
+
+    container.querySelectorAll("[data-pfilter]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.partyFilter = btn.dataset.partyFilter;
-        dom.viewParties.querySelectorAll("[data-party-filter]").forEach((b) => b.classList.toggle("active", b === btn));
-        updatePartiesList();
+        ws.partyFilter = btn.dataset.pfilter;
+        renderPartiesView(container);
       });
     });
 
-    $("parties-list-wrap").addEventListener("click", (e) => {
-      const card = e.target.closest("[data-open-party]");
-      if (!card) return;
-      navigateTo("ledger", { partyId: card.dataset.openParty });
-    });
-
-    updatePartiesList();
-  }
-
-  function updatePartiesList() {
-    const outMap = getPartyOutstandingMap();
-    const q = state.partySearch.trim().toLowerCase();
-
-    const rows = state.parties
-      .map((p) => ({
-        party: p,
-        outstanding: outMap.get(p.PartyID)?.outstanding || 0
-      }))
-      .filter(({ party, outstanding }) => {
-        if (state.partyFilter === "pending" && outstanding <= 0.005) return false;
-        if (state.partyFilter === "settled" && outstanding > 0.005) return false;
-        if (!q) return true;
-        return party.Name.toLowerCase().includes(q)
-          || party.Phone.toLowerCase().includes(q)
-          || (isGSTMode() && party.GSTIN.toLowerCase().includes(q));
-      })
-      .sort((a, b) => b.outstanding - a.outstanding || a.party.Name.localeCompare(b.party.Name));
-
-    const totalPendingShown = cleanZero(rows.reduce((s, r) => s + (r.outstanding > 0 ? r.outstanding : 0), 0));
-    const strip = $("parties-summary-strip");
-    if (strip) {
-      strip.innerHTML = `
-        <span>Showing <strong>${rows.length}</strong> part${rows.length === 1 ? "y" : "ies"}</span>
-        <span>Pending: <strong class="num" style="color:${totalPendingShown > 0 ? "var(--danger)" : "var(--success)"};">${esc(fmtINR(totalPendingShown))}</strong></span>
-      `;
-    }
-
-    const wrap = $("parties-list-wrap");
-    if (!wrap) return;
-    if (!rows.length) {
-      wrap.innerHTML = `
-        <div class="empty-state">
-          ${ICONS.emptyUsers}
-          <h4>No parties found</h4>
-          <p>${state.parties.length ? "Try clearing your search or filter." : "Add your first party to track billing & udhaar."}</p>
-          ${!state.parties.length ? `<button type="button" class="btn btn-primary" data-empty-add-party>${ICONS.plus} Add First Party</button>` : ""}
-        </div>
-      `;
-      wrap.querySelector("[data-empty-add-party]")?.addEventListener("click", () => {
-        openPartyFormModal(null, () => renderParties());
+    container.querySelectorAll("[data-open-party]").forEach((card) => {
+      card.addEventListener("click", () => {
+        ws.selectedPartyId = card.dataset.openParty;
+        switchTab("ledger");
       });
-      return;
-    }
-
-    wrap.innerHTML = rows.map(({ party, outstanding }) => {
-      const balClass = outstanding > 0.005 ? "bal-due" : (outstanding < -0.005 ? "bal-advance" : "bal-settled");
-      const balLabel = outstanding > 0.005 ? "Pending" : (outstanding < -0.005 ? "Advance" : "Settled");
-      return `
-        <button type="button" class="party-card" data-open-party="${esc(party.PartyID)}">
-          <div class="party-avatar">${esc(getInitials(party.Name))}</div>
-          <div class="party-info">
-            <div class="party-name">${esc(party.Name)}</div>
-            <div class="party-sub">
-              <span>${esc(party.Phone || "No phone")}</span>
-              ${isGSTMode() && party.GSTIN ? `<span class="badge badge-neutral" style="font-size:0.68rem;">${esc(party.GSTIN)}</span>` : ""}
-            </div>
-          </div>
-          <div class="party-bal-wrap">
-            <div class="party-bal-label">${balLabel}</div>
-            <div class="party-bal-value num ${balClass}">${esc(fmtINR(Math.abs(outstanding)))}</div>
-          </div>
-        </button>
-      `;
-    }).join("");
+    });
   }
 
-  /* ---------------------------------------------------------
-     VIEW 4: FULL PARTY LEDGER
-     --------------------------------------------------------- */
-  function renderPartyLedger() {
-    const ledger = getPartyLedger(state.selectedPartyId);
-    if (!ledger.party) {
-      navigateTo("parties");
+  /* ---- 4. PARTY LEDGER TIMELINE ---- */
+  function renderLedgerView(container) {
+    const ledger = buildPartyLedger(ws.selectedPartyId);
+    if (!ledger) {
+      switchTab("parties");
       return;
     }
     const p = ledger.party;
-    const gst = isGSTMode();
+    const dueClass = ledger.outstanding > 0.004 ? "text-red" : "text-green";
 
-    const timelineHtml = ledger.timeline.length
-      ? ledger.timeline.map((item) => {
-        const typeClass = item.type === "bill" ? "debit" : (item.type === "payment" ? "credit" : "opening");
-        const balSuffix = item.runningBalance > 0.005 ? " Dr" : (item.runningBalance < -0.005 ? " Cr" : "");
-        return `
-          <div class="timeline-item ${typeClass}">
-            <div class="timeline-top">
-              <div style="min-width:0;flex:1;">
-                <div class="timeline-title">${esc(item.title)}</div>
-                <div class="timeline-sub">
-                  ${item.date ? esc(fmtDateShort(item.date)) : ""}${item.date && item.subtitle ? " • " : ""}${esc(item.subtitle || "")}
-                </div>
-              </div>
-              <div class="timeline-amt num ${typeClass}">
-                ${item.debit > 0 ? "+ " + esc(fmtINR(item.debit)) : ""}
-                ${item.credit > 0 ? "- " + esc(fmtINR(item.credit)) : ""}
-              </div>
-            </div>
-            <div class="timeline-foot">
-              <span>Running Bal: <strong class="num" style="color:${item.runningBalance > 0.005 ? "var(--danger)" : "var(--success)"};">${esc(fmtINR(Math.abs(item.runningBalance)))}${balSuffix}</strong></span>
-              <div class="timeline-foot-actions">
-                ${item.type === "bill" ? `
-                  <button type="button" class="mini-action-btn" data-ledger-pdf-bill="${esc(item.raw.BillID)}" data-ledger-pdf-billno="${esc(item.raw.BillNo)}">PDF</button>
-                ` : ""}
-                ${item.type === "payment" ? `
-                  <button type="button" class="mini-action-btn danger" data-ledger-del-pay="${esc(item.raw.PaymentID)}">Delete</button>
-                ` : ""}
-              </div>
+    container.innerHTML = `
+      <div style="margin-bottom:12px;">
+        <button type="button" class="btn btn-secondary btn-sm" id="lg-back">&larr; Back to Parties</button>
+      </div>
+
+      <div class="ledger-hero">
+        <div class="row-main">
+          <div>
+            <h2 style="margin:0;font-size:20px;">${esc(p.Name)}</h2>
+            <div class="row-sub">
+              ${esc(p.Phone || "No phone")}${p.Address ? ` · ${esc(p.Address)}` : ""}
+              ${isGSTMode() && p.GSTIN ? `<br/>GSTIN: <strong>${esc(p.GSTIN)}</strong>` : ""}
+              ${isGSTMode() && p.State ? ` · ${esc(p.State)}${p.StateCode ? ` (${esc(p.StateCode)})` : ""}` : ""}
             </div>
           </div>
-        `;
-      }).join("")
-      : `
-        <div class="empty-state">
-          ${ICONS.emptyDoc}
-          <h4>No transactions yet</h4>
-          <p>Create a bill or record a payment to build this party's statement.</p>
-        </div>
-      `;
-
-    dom.viewLedger.innerHTML = `
-      <div class="ledger-back-bar">
-        <button type="button" class="btn btn-outline btn-sm" id="ledger-back">${ICONS.back} All Parties</button>
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="btn btn-outline btn-sm" id="ledger-edit-party">${ICONS.edit} Edit</button>
-          <button type="button" class="btn btn-danger-soft btn-sm" id="ledger-delete-party" aria-label="Delete Party">${ICONS.trash}</button>
-        </div>
-      </div>
-
-      <div class="ledger-header-card">
-        <div class="ledger-party-top">
-          <div style="min-width:0;flex:1;">
-            <h2 class="ledger-party-name">${esc(p.Name)}</h2>
-            <div class="ledger-party-meta">
-              ${p.Phone ? esc(p.Phone) : "No phone"}
-              ${p.Address ? ` &bull; ${esc(p.Address)}` : ""}
-              ${gst && p.GSTIN ? `<br/>GSTIN: ${esc(p.GSTIN)}` : ""}
-              ${gst && p.State ? ` &bull; ${esc(p.State)}${p.StateCode ? ` (${esc(p.StateCode)})` : ""}` : ""}
-            </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="lg-edit-party">Edit</button>
+            <button type="button" class="btn btn-danger-soft btn-sm" id="lg-del-party">Delete</button>
           </div>
         </div>
 
-        <div class="ledger-summary-grid">
-          <div class="ledger-stat">
-            <div class="ledger-stat-label">Opening</div>
-            <div class="ledger-stat-value num">${esc(fmtINR(ledger.openingBalance))}</div>
-          </div>
-          <div class="ledger-stat">
-            <div class="ledger-stat-label">Total Billed</div>
-            <div class="ledger-stat-value num">${esc(fmtINR(ledger.totalBilled))}</div>
-          </div>
-          <div class="ledger-stat">
-            <div class="ledger-stat-label">Total Paid</div>
-            <div class="ledger-stat-value num">${esc(fmtINR(ledger.totalPaid))}</div>
-          </div>
-          <div class="ledger-stat" style="background:rgba(255,255,255,0.24);">
-            <div class="ledger-stat-label">${ledger.outstanding > 0 ? "Outstanding" : (ledger.outstanding < 0 ? "Advance" : "Settled")}</div>
-            <div class="ledger-stat-value num">${esc(fmtINR(Math.abs(ledger.outstanding)))}</div>
-          </div>
+        <div class="ledger-stats-row">
+          <div class="mini-stat"><span>Opening Bal.</span><strong>${esc(fmtINR(ledger.openingBalance))}</strong></div>
+          <div class="mini-stat"><span>Total Billed</span><strong>${esc(fmtINR(ledger.totalBilled))}</strong></div>
+          <div class="mini-stat"><span>Total Received</span><strong class="text-green">${esc(fmtINR(ledger.totalPaid))}</strong></div>
+          <div class="mini-stat"><span>Net Outstanding</span><strong class="${dueClass}">${esc(fmtINR(Math.abs(ledger.outstanding)))}${ledger.outstanding < -0.004 ? " Cr" : ""}</strong></div>
+        </div>
+
+        <div class="row-actions" style="border-top:none;padding-top:4px;">
+          <button type="button" class="btn btn-emerald btn-sm" id="lg-receive-btn">+ Receive Payment</button>
+          <button type="button" class="btn btn-primary btn-sm" id="lg-stmt-pdf">Statement PDF</button>
+          <button type="button" class="btn btn-whatsapp btn-sm" id="lg-wa-rem">WhatsApp Reminder</button>
         </div>
       </div>
 
-      <div class="ledger-action-bar">
-        <button type="button" class="btn btn-primary btn-full-span" id="ledger-receive-pay">${ICONS.rupee} + Receive Payment</button>
-        <button type="button" class="btn btn-secondary" id="ledger-stmt-pdf">${ICONS.pdf} Statement PDF</button>
-        <button type="button" class="btn btn-whatsapp" id="ledger-wa-reminder">${ICONS.whatsapp} Reminder</button>
-      </div>
-
-      <div class="section-heading" style="margin-top:4px;">
-        <h2>Account Timeline</h2>
-        <span class="badge badge-neutral">${ledger.timeline.length} entries</span>
-      </div>
-
-      <div class="timeline" id="ledger-timeline">
-        ${timelineHtml}
-      </div>
+      <h3 style="margin:0 0 10px;font-size:15px;font-weight:800;">Ledger Timeline</h3>
+      ${
+        ledger.timeline.length === 0
+          ? `<div class="empty-state"><h3>No entries yet</h3><p>Bills and payments for this party will appear chronologically here.</p></div>`
+          : `<div class="list-stack">
+              ${ledger.timeline
+                .map((item) => {
+                  const cls = item.type === "bill" ? "tl-bill" : item.type === "payment" ? "tl-payment" : "tl-opening";
+                  return `
+                    <div class="timeline-item ${cls}">
+                      <div>
+                        <strong style="font-size:14.5px;">${esc(item.title)}</strong>
+                        <div class="row-sub">
+                          ${item.date ? esc(fmtDate(item.date)) : "Opening"}
+                          ${item.subtitle ? ` · ${esc(item.subtitle)}` : ""}
+                        </div>
+                        ${
+                          item.type === "payment"
+                            ? `<button type="button" class="btn btn-danger-soft btn-sm" style="margin-top:6px;min-height:28px;padding:3px 9px;font-size:12px;" data-del-pay="${esc(item.raw.PaymentID)}">Delete Payment</button>`
+                            : item.type === "bill"
+                            ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                                 <button type="button" class="btn btn-outline-blue btn-sm" style="min-height:28px;padding:3px 9px;font-size:12px;" data-edit-bill="${esc(item.raw.BillID)}">Edit</button>
+                                 <button type="button" class="btn btn-secondary btn-sm" style="min-height:28px;padding:3px 9px;font-size:12px;" data-pdf-bill="${esc(item.raw.BillID)}">Bill PDF</button>
+                               </div>`
+                            : ""
+                        }
+                      </div>
+                      <div class="row-amount">
+                        ${item.debit > 0 ? `<strong class="text-red">+ ${esc(fmtINR(item.debit))}</strong>` : `<strong class="text-green">- ${esc(fmtINR(item.credit))}</strong>`}
+                        <small>Bal: ${esc(fmtINR(Math.abs(item.runningBalance)))}${item.runningBalance < -0.004 ? " Cr" : ""}</small>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>`
+      }
     `;
 
-    $("ledger-back").addEventListener("click", () => navigateTo("parties"));
-    $("ledger-edit-party").addEventListener("click", () => openPartyFormModal(p, () => renderPartyLedger()));
-    $("ledger-delete-party").addEventListener("click", () => {
-      const warn = (ledger.bills.length || ledger.payments.length || Math.abs(ledger.outstanding) > 0)
-        ? `<br/><br/><strong style="color:var(--danger);">Note:</strong> This party has ${ledger.bills.length} bill(s), ${ledger.payments.length} payment(s), and balance <strong>${esc(fmtINR(ledger.outstanding))}</strong>.`
-        : "";
-      openConfirmDialog({
-        title: "Delete Party",
-        message: `Are you sure you want to delete <strong>${esc(p.Name)}</strong>?${warn}`,
-        confirmText: "Delete Party",
-        danger: true,
-        onConfirm: async () => {
-          await apiPost("deleteParty", { PartyID: p.PartyID });
-          await syncData({ silent: true });
-          showToast("Party deleted.", "success");
-          navigateTo("parties");
-        }
+    $("lg-back").addEventListener("click", () => switchTab("parties"));
+    $("lg-edit-party").addEventListener("click", () => openPartyFormModal(p, () => renderActiveView()));
+    $("lg-receive-btn").addEventListener("click", () => openReceivePaymentModal(p, () => renderActiveView()));
+    $("lg-stmt-pdf").addEventListener("click", () => triggerStatementPdf(ledger));
+    $("lg-wa-rem").addEventListener("click", () => sharePartyReminderWhatsApp(p, ledger.outstanding));
+
+    $("lg-del-party").addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "Delete Party?",
+        message: `Delete ${p.Name}? Existing bills and payments may still remain in the sheet.`,
+        confirmLabel: "Delete Party",
+        danger: true
       });
+      if (!ok) return;
+      try {
+        await wsPost("deleteParty", { PartyID: p.PartyID });
+        showToast("Party deleted.", "success");
+        await syncData({ silent: true });
+        switchTab("parties");
+      } catch (err) {
+        if (err && err.isAuthLock) return;
+        showToast((err && err.message) || "Failed to delete party.", "error");
+      }
     });
 
-    $("ledger-receive-pay").addEventListener("click", () => {
-      openReceivePaymentModal(p.PartyID, () => renderPartyLedger());
-    });
-    $("ledger-stmt-pdf").addEventListener("click", () => handleDownloadStatementPdf(p.PartyID));
-    $("ledger-wa-reminder").addEventListener("click", () => {
-      if (ledger.outstanding <= 0.005) {
-        showToast("No pending udhaar to remind for this party!", "info");
-        return;
-      }
-      openWhatsApp(p.Phone, buildReminderWhatsAppText(p, ledger.outstanding));
-    });
-
-    $("ledger-timeline").addEventListener("click", (e) => {
-      const pdfBtn = e.target.closest("[data-ledger-pdf-bill]");
-      if (pdfBtn) {
-        const bill = findBill(pdfBtn.dataset.ledgerPdfBill, pdfBtn.dataset.ledgerPdfBillno);
-        if (bill) handleDownloadBillPdf(bill);
-        return;
-      }
-      const delBtn = e.target.closest("[data-ledger-del-pay]");
-      if (delBtn) {
-        const payId = delBtn.dataset.ledgerDelPay;
-        const pay = state.payments.find((x) => x.PaymentID === payId);
+    container.querySelectorAll("[data-del-pay]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pay = ledger.payments.find((x) => x.PaymentID === btn.dataset.delPay);
         if (!pay) return;
-        openConfirmDialog({
-          title: "Delete Payment Entry",
-          message: `Delete payment of <strong>${esc(fmtINR(pay.Amount))}</strong> dated ${esc(fmtDateShort(pay.PaymentDate))}${pay.ReferenceBillNo ? ` (Ref: ${esc(pay.ReferenceBillNo)})` : ""}? This will recalculate the party outstanding.`,
-          confirmText: "Delete Payment",
-          danger: true,
-          onConfirm: async () => {
-            await apiPost("deletePayment", { PaymentID: pay.PaymentID });
-            await syncData({ silent: true });
-            showToast("Payment deleted.", "success");
-            renderPartyLedger();
-          }
+        const ok = await confirmDialog({
+          title: "Delete Payment?",
+          message: `Remove payment of ${fmtINR(pay.Amount)} (${pay.Mode}) dated ${fmtDate(pay.PaymentDate)}?`,
+          confirmLabel: "Delete Payment",
+          danger: true
         });
-      }
-    });
-  }
-
-  /* ---------------------------------------------------------
-     VIEW 5: BILLS HISTORY
-     --------------------------------------------------------- */
-  function findBill(billId, billNo) {
-    if (billId) {
-      const found = state.bills.find((b) => b.BillID === normId(billId));
-      if (found) return found;
-    }
-    if (billNo) {
-      return state.bills.find((b) => b.BillNo === String(billNo).trim()) || null;
-    }
-    return null;
-  }
-
-  function renderBills() {
-    dom.viewBills.innerHTML = `
-      <div class="section-heading">
-        <h2>Bills History</h2>
-        <button type="button" class="btn btn-primary btn-sm" id="bills-new-btn">${ICONS.plus} New Bill</button>
-      </div>
-
-      <div class="search-box">
-        ${ICONS.search}
-        <input id="bills-search-input" type="text" class="input" placeholder="Search Bill No or Party Name…" value="${esc(state.billSearch)}" />
-      </div>
-
-      <div class="pill-row">
-        <button type="button" class="filter-pill ${state.billDateFilterMode === "all" ? "active" : ""}" data-bill-date-mode="all">All Dates</button>
-        <button type="button" class="filter-pill ${state.billDateFilterMode === "today" ? "active" : ""}" data-bill-date-mode="today">Today</button>
-        <button type="button" class="filter-pill ${state.billDateFilterMode === "month" ? "active" : ""}" data-bill-date-mode="month">This Month</button>
-        <button type="button" class="filter-pill ${state.billDateFilterMode === "custom" ? "active" : ""}" data-bill-date-mode="custom">Pick Date</button>
-      </div>
-
-      <div id="bills-custom-date-wrap" class="${state.billDateFilterMode === "custom" ? "" : "hidden"}">
-        <input id="bills-custom-date" type="date" class="input" value="${esc(state.billCustomDate || getTodayISO())}" />
-      </div>
-
-      <div id="bills-summary-strip" class="filter-summary-strip"></div>
-      <div id="bills-list-wrap" class="list-stack"></div>
-    `;
-
-    $("bills-new-btn").addEventListener("click", () => navigateTo("new-bill"));
-    $("bills-search-input").addEventListener("input", (e) => {
-      state.billSearch = e.target.value;
-      updateBillsList();
-    });
-    dom.viewBills.querySelectorAll("[data-bill-date-mode]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.billDateFilterMode = btn.dataset.billDateMode;
-        if (state.billDateFilterMode === "custom" && !state.billCustomDate) {
-          state.billCustomDate = getTodayISO();
-          $("bills-custom-date").value = state.billCustomDate;
+        if (!ok) return;
+        try {
+          await wsPost("deletePayment", { PaymentID: pay.PaymentID });
+          showToast("Payment deleted.", "success");
+          await syncData({ silent: true });
+        } catch (err) {
+          if (err && err.isAuthLock) return;
+          showToast((err && err.message) || "Failed to delete payment.", "error");
         }
-        dom.viewBills.querySelectorAll("[data-bill-date-mode]").forEach((b) => b.classList.toggle("active", b === btn));
-        $("bills-custom-date-wrap").classList.toggle("hidden", state.billDateFilterMode !== "custom");
-        updateBillsList();
       });
     });
-    $("bills-custom-date").addEventListener("change", (e) => {
-      state.billCustomDate = e.target.value;
-      updateBillsList();
+
+    container.querySelectorAll("[data-edit-bill]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.editBill;
+        const b = ledger.bills.find((x) => x.BillID === key || x.BillNo === key);
+        if (b) startEditBill(b);
+      });
     });
 
-    updateBillsList();
+    container.querySelectorAll("[data-pdf-bill]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const b = ledger.bills.find((x) => x.BillID === btn.dataset.pdfBill);
+        if (b) triggerBillPdf(b);
+      });
+    });
   }
 
-  function updateBillsList() {
-    const q = state.billSearch.trim().toLowerCase();
+  /* ---- 5. BILLS HISTORY ---- */
+  function renderBillsView(container) {
     const today = getTodayISO();
     const monthPrefix = today.slice(0, 7);
+    const q = ws.billSearch.trim().toLowerCase();
 
-    const filtered = getSortedBills().filter((b) => {
-      if (state.billDateFilterMode === "today" && b.BillDate !== today) return false;
-      if (state.billDateFilterMode === "month" && !String(b.BillDate).startsWith(monthPrefix)) return false;
-      if (state.billDateFilterMode === "custom" && state.billCustomDate && b.BillDate !== state.billCustomDate) return false;
+    const filtered = sortBillsNewestFirst(ws.bills).filter((b) => {
+      if (ws.billDateFilter === "today" && b.BillDate !== today) return false;
+      if (ws.billDateFilter === "month" && !String(b.BillDate).startsWith(monthPrefix)) return false;
+      if (ws.billDateFilter === "custom" && ws.billCustomDate && b.BillDate !== ws.billCustomDate) return false;
       if (!q) return true;
-      return b.BillNo.toLowerCase().includes(q) || b.PartyName.toLowerCase().includes(q);
+      return (
+        b.BillNo.toLowerCase().includes(q) ||
+        b.PartyName.toLowerCase().includes(q) ||
+        b.PartyPhone.toLowerCase().includes(q) ||
+        b.Notes.toLowerCase().includes(q)
+      );
     });
 
-    const totalSum = round2(filtered.reduce((s, b) => s + toNum(b.GrandTotal), 0));
-    const strip = $("bills-summary-strip");
-    if (strip) {
-      strip.innerHTML = `
-        <span><strong>${filtered.length}</strong> bill${filtered.length === 1 ? "" : "s"}</span>
-        <span>Total: <strong class="num">${esc(fmtINR(totalSum))}</strong></span>
-      `;
-    }
+    const filteredTotal = round2(filtered.reduce((s, b) => s + toNum(b.GrandTotal), 0));
 
-    const wrap = $("bills-list-wrap");
-    if (!wrap) return;
-    if (!filtered.length) {
-      wrap.innerHTML = `
-        <div class="empty-state">
-          ${ICONS.emptyDoc}
-          <h4>No bills match your filter</h4>
-          <p>${state.bills.length ? "Try changing search text or date filter." : "Create your first bill using the + New Bill button."}</p>
+    container.innerHTML = `
+      <div class="page-head">
+        <div>
+          <h2>Bills History</h2>
+          <small>${filtered.length} ${filtered.length === 1 ? "bill" : "bills"} · Total: <strong>${esc(fmtINR(filteredTotal))}</strong></small>
         </div>
-      `;
-      return;
+        <button type="button" class="btn btn-primary btn-sm" id="bl-new-btn">+ New Bill</button>
+      </div>
+
+      <div class="toolbar">
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="bl-search" type="search" class="input" placeholder="Search Bill No, Party, Phone..." value="${esc(ws.billSearch)}" />
+        </div>
+        <div class="filter-pills">
+          <button type="button" class="pill-btn ${ws.billDateFilter === "all" ? "active" : ""}" data-bfilter="all">All</button>
+          <button type="button" class="pill-btn ${ws.billDateFilter === "today" ? "active" : ""}" data-bfilter="today">Today</button>
+          <button type="button" class="pill-btn ${ws.billDateFilter === "month" ? "active" : ""}" data-bfilter="month">This Month</button>
+          <button type="button" class="pill-btn ${ws.billDateFilter === "custom" ? "active" : ""}" data-bfilter="custom">Date</button>
+          ${ws.billDateFilter === "custom" ? `<input type="date" id="bl-custom-date" class="input" style="min-height:36px;padding:4px 9px;width:auto;" value="${esc(ws.billCustomDate)}" />` : ""}
+        </div>
+      </div>
+
+      ${
+        filtered.length === 0
+          ? `<div class="empty-state"><h3>No bills found</h3><p>${ws.bills.length === 0 ? "You haven't created any bills in this software yet." : "Try clearing your search or date filter."}</p></div>`
+          : `<div class="list-stack">${filtered.map(renderBillRowCard).join("")}</div>`
+      }
+    `;
+
+    $("bl-new-btn").addEventListener("click", () => switchTab("new-bill"));
+    const sInp = $("bl-search");
+    sInp.addEventListener("input", (e) => {
+      ws.billSearch = e.target.value;
+      const pos = e.target.selectionStart;
+      renderBillsView(container);
+      const n = $("bl-search");
+      if (n) {
+        n.focus();
+        if (typeof pos === "number") n.setSelectionRange(pos, pos);
+      }
+    });
+
+    container.querySelectorAll("[data-bfilter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ws.billDateFilter = btn.dataset.bfilter;
+        if (ws.billDateFilter === "custom" && !ws.billCustomDate) ws.billCustomDate = getTodayISO();
+        renderBillsView(container);
+      });
+    });
+
+    const cd = $("bl-custom-date");
+    if (cd) {
+      cd.addEventListener("change", (e) => {
+        ws.billCustomDate = e.target.value;
+        renderBillsView(container);
+      });
     }
 
-    wrap.innerHTML = filtered.map((b) => renderBillCardHtml(b, { showDelete: true })).join("");
+    bindBillCardActions(container);
   }
 
   /* ---------------------------------------------------------
-     MODALS: ADD/EDIT PARTY, RECEIVE PAYMENT, SETTINGS
+     MODALS: PARTY, RECEIVE PAYMENT, SETTINGS (PER MODE)
      --------------------------------------------------------- */
-  function resolveStateCode(code, name) {
-    const c = normalizeStateCode(code);
-    if (c) return c;
-    const nm = String(name || "").trim().toLowerCase();
-    if (!nm) return "";
-    const found = INDIAN_STATES.find((st) => st.name.toLowerCase() === nm);
-    return found ? found.code : "";
-  }
-
-  function openPartyFormModal(existingParty, onSaved) {
-    const isEdit = Boolean(existingParty && existingParty.PartyID);
-    const p = existingParty || {};
+  function openPartyFormModal(existingParty = null, onSaved = null) {
     const gst = isGSTMode();
-    const selectedCode = resolveStateCode(p.StateCode, p.State);
+    const isEdit = Boolean(existingParty);
+    const p = existingParty || {};
+    const selState = gst ? resolveStateCode(p.StateCode, p.State) : "";
 
     const body = openModal({
       title: isEdit ? "Edit Party" : "Add New Party",
       bodyHtml: `
-        <form id="party-form" class="form-grid" novalidate>
-          <div class="field">
-            <label for="pf-name">Party Name *</label>
-            <input id="pf-name" type="text" class="input" required placeholder="e.g. Shree Ganesh Traders" value="${esc(p.Name || "")}" />
+        <form id="pf-form" class="form-grid" novalidate>
+          <div class="form-field">
+            <label for="pf-name">Party / Customer Name *</label>
+            <input id="pf-name" type="text" class="input" value="${esc(p.Name || "")}" placeholder="e.g. Verma Hardware" required />
           </div>
-          <div class="field">
-            <label for="pf-phone">Phone / WhatsApp</label>
-            <input id="pf-phone" type="tel" class="input" placeholder="10-digit mobile number" value="${esc(p.Phone || "")}" />
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="pf-phone">Phone Number</label>
+              <input id="pf-phone" type="tel" class="input" value="${esc(p.Phone || "")}" placeholder="10-digit mobile" />
+            </div>
+            <div class="form-field">
+              <label for="pf-opening">Opening Balance (₹)</label>
+              <input id="pf-opening" type="number" step="any" class="input" value="${esc(p.OpeningBalance ?? 0)}" />
+            </div>
           </div>
-          <div class="field">
+          <div class="form-field">
             <label for="pf-address">Address</label>
-            <textarea id="pf-address" class="textarea" rows="2" placeholder="Shop / Street / City">${esc(p.Address || "")}</textarea>
+            <textarea id="pf-address" class="textarea" placeholder="Shop/street, city">${esc(p.Address || "")}</textarea>
           </div>
-          ${gst ? `
-            <div class="field">
-              <label for="pf-gstin">GSTIN (Optional)</label>
-              <input id="pf-gstin" type="text" class="input" maxlength="15" style="text-transform:uppercase;" placeholder="e.g. 24ABCDE1234F1Z5" value="${esc(p.GSTIN || "")}" />
-            </div>
-            <div class="field">
-              <label for="pf-state">State &amp; State Code</label>
-              <select id="pf-state" class="select">
-                <option value="">-- Select State --</option>
-                ${INDIAN_STATES.map((st) => `
-                  <option value="${st.code}" data-state-name="${esc(st.name)}" ${selectedCode === st.code ? "selected" : ""}>
-                    ${st.code} - ${esc(st.name)}
-                  </option>
-                `).join("")}
-              </select>
-            </div>
-          ` : ""}
-          <div class="field">
-            <label for="pf-opening">Opening Balance (₹)</label>
-            <input id="pf-opening" type="number" inputmode="decimal" step="0.01" class="input num" placeholder="0" value="${esc(p.OpeningBalance ? String(p.OpeningBalance) : "")}" />
-            <span class="field-hint">Positive if party already owes you old udhaar; negative for advance.</span>
-          </div>
-          <div class="modal-footer-actions">
-            <button type="button" class="btn btn-outline" data-pf-cancel>Cancel</button>
+          ${
+            gst
+              ? `
+            <div class="form-row-2">
+              <div class="form-field">
+                <label for="pf-gstin">GSTIN</label>
+                <input id="pf-gstin" type="text" class="input" maxlength="15" style="text-transform:uppercase;" value="${esc(p.GSTIN || "")}" placeholder="08ABCDE1234F1Z5" />
+              </div>
+              <div class="form-field">
+                <label for="pf-state">State &amp; Code</label>
+                <select id="pf-state" class="select">
+                  <option value="">Select State</option>
+                  ${INDIAN_STATES.map((s) => `<option value="${s.code}" data-state-name="${esc(s.name)}" ${selState === s.code ? "selected" : ""}>${s.code} - ${esc(s.name)}</option>`).join("")}
+                </select>
+              </div>
+            </div>`
+              : ""
+          }
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="pf-cancel">Cancel</button>
             <button type="submit" class="btn btn-primary" id="pf-save">${isEdit ? "Update Party" : "Save Party"}</button>
           </div>
         </form>
       `
     });
 
-    body.querySelector("[data-pf-cancel]").addEventListener("click", () => closeModal());
-    body.querySelector("#party-form").addEventListener("submit", async (e) => {
+    body.querySelector("#pf-cancel").addEventListener("click", () => closeModal(false));
+    body.querySelector("#pf-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const name = body.querySelector("#pf-name").value.trim();
       if (!name) {
         showToast("Party name is required.", "error");
         return;
       }
-
       const data = {
         Name: name,
         Phone: body.querySelector("#pf-phone").value.trim(),
         Address: body.querySelector("#pf-address").value.trim(),
         OpeningBalance: round2(body.querySelector("#pf-opening").value)
       };
-      if (isEdit) data.PartyID = existingParty.PartyID;
-
+      if (isEdit) data.PartyID = p.PartyID;
       if (gst) {
-        const stSelect = body.querySelector("#pf-state");
-        const opt = stSelect.options[stSelect.selectedIndex];
+        const stSel = body.querySelector("#pf-state");
+        const opt = stSel.options[stSel.selectedIndex];
         data.GSTIN = body.querySelector("#pf-gstin").value.trim().toUpperCase();
-        data.StateCode = stSelect.value || "";
-        data.State = (opt && opt.dataset.stateName) ? opt.dataset.stateName : "";
+        data.StateCode = stSel.value || "";
+        data.State = opt && opt.dataset.stateName ? opt.dataset.stateName : "";
       }
 
-      const saveBtn = body.querySelector("#pf-save");
-      saveBtn.disabled = true;
+      const btn = body.querySelector("#pf-save");
+      btn.disabled = true;
       setModalLocked(true);
-      saveBtn.innerHTML = `<span class="spinner"></span> Saving…`;
+      btn.innerHTML = `<span class="spinner"></span> Saving...`;
 
       try {
-        const prevPartyIds = new Set(state.parties.map((x) => x.PartyID));
-        const res = await apiPost("saveParty", data);
+        const prevIds = new Set(ws.parties.map((x) => x.PartyID));
+        const res = await wsPost("saveParty", data);
         await syncData({ silent: true });
 
-        let savedParty = null;
+        let saved = null;
         if (isEdit) {
-          savedParty = findPartyById(existingParty.PartyID);
+          saved = findPartyById(p.PartyID);
         } else {
-          const returnedId = normId(res.PartyID || (res.party && res.party.PartyID) || (res.data && res.data.PartyID));
-          if (returnedId) savedParty = findPartyById(returnedId);
-          if (!savedParty) savedParty = state.parties.find((x) => !prevPartyIds.has(x.PartyID) && x.Name === data.Name);
+          const retId = normId(res.PartyID || (res.party && res.party.PartyID) || (res.data && res.data.PartyID));
+          saved = (retId && findPartyById(retId)) || ws.parties.find((x) => !prevIds.has(x.PartyID) && x.Name === data.Name);
         }
-
         setModalLocked(false);
         closeModal(true);
-        showToast(isEdit ? "Party updated!" : "Party saved!", "success");
-        if (typeof onSaved === "function") onSaved(savedParty);
+        showToast(isEdit ? "Party updated!" : "Party added!", "success");
+        if (typeof onSaved === "function") onSaved(saved);
       } catch (err) {
         setModalLocked(false);
-        saveBtn.disabled = false;
-        saveBtn.textContent = isEdit ? "Update Party" : "Save Party";
-        showToast(err.message || "Failed to save party.", "error");
+        if (err && err.isAuthLock) return;
+        btn.disabled = false;
+        btn.textContent = isEdit ? "Update Party" : "Save Party";
+        showToast((err && err.message) || "Failed to save party.", "error");
       }
     });
   }
 
-  function openReceivePaymentModal(preselectedPartyId, onSaved) {
-    if (!state.parties.length) {
-      showToast("Add a party first before recording a payment.", "error");
-      openPartyFormModal(null, () => renderActiveView());
+  function openReceivePaymentModal(preselectedParty = null, onSaved = null) {
+    if (ws.parties.length === 0) {
+      showToast("Add a party first before recording a payment.", "warning");
       return;
     }
-
     const outMap = getPartyOutstandingMap();
-    const selId = normId(preselectedPartyId || state.parties[0].PartyID);
+    const defaultId = preselectedParty ? preselectedParty.PartyID : "";
 
     const body = openModal({
       title: "Receive Payment",
       bodyHtml: `
-        <form id="payment-form" class="form-grid" novalidate>
-          <div class="field">
+        <form id="pay-form" class="form-grid" novalidate>
+          <div class="form-field">
             <label for="pay-party">Party *</label>
-            <select id="pay-party" class="select">
-              ${state.parties.map((p) => {
-                const bal = outMap.get(p.PartyID)?.outstanding || 0;
-                return `<option value="${esc(p.PartyID)}" ${p.PartyID === selId ? "selected" : ""}>${esc(p.Name)} (Due: ${esc(fmtINR(bal))})</option>`;
-              }).join("")}
+            <select id="pay-party" class="select" required>
+              <option value="">Select Party</option>
+              ${ws.parties
+                .map((p) => {
+                  const due = (outMap.get(p.PartyID) || { outstanding: 0 }).outstanding;
+                  return `<option value="${esc(p.PartyID)}" ${p.PartyID === defaultId ? "selected" : ""}>${esc(p.Name)} (${due > 0 ? `Due: ${fmtINR(due)}` : "Settled"})</option>`;
+                })
+                .join("")}
             </select>
           </div>
-          <div id="pay-party-bal-banner" class="filter-summary-strip"></div>
           <div class="form-row-2">
-            <div class="field">
-              <label for="pay-date">Payment Date *</label>
-              <input id="pay-date" type="date" class="input" value="${esc(getTodayISO())}" />
+            <div class="form-field">
+              <label for="pay-amount">Amount Received (₹) *</label>
+              <input id="pay-amount" type="number" step="any" min="0.01" class="input" placeholder="0.00" required />
             </div>
-            <div class="field">
-              <label for="pay-mode">Mode</label>
+            <div class="form-field">
+              <label for="pay-date">Date *</label>
+              <input id="pay-date" type="date" class="input" value="${getTodayISO()}" required />
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="pay-mode">Payment Mode</label>
               <select id="pay-mode" class="select">
                 <option value="Cash">Cash</option>
                 <option value="UPI">UPI</option>
@@ -2321,62 +3595,36 @@
                 <option value="Cheque">Cheque</option>
               </select>
             </div>
+            <div class="form-field">
+              <label for="pay-ref">Ref Bill No <span class="label-hint">(optional)</span></label>
+              <input id="pay-ref" type="text" class="input" placeholder="e.g. Bill #" />
+            </div>
           </div>
-          <div class="field">
-            <label for="pay-amount">Amount Received (₹) *</label>
-            <input id="pay-amount" type="number" inputmode="decimal" min="0.01" step="0.01" class="input num" placeholder="Enter amount" />
+          <div class="form-field">
+            <label for="pay-note">Note <span class="label-hint">(optional)</span></label>
+            <input id="pay-note" type="text" class="input" placeholder="e.g. Paid via GPay" />
           </div>
-          <div class="field">
-            <label for="pay-ref">Reference Bill No (Optional)</label>
-            <input id="pay-ref" type="text" class="input" placeholder="e.g. INV-005" />
-          </div>
-          <div class="field">
-            <label for="pay-note">Note (Optional)</label>
-            <input id="pay-note" type="text" class="input" placeholder="UPI ref / remarks" />
-          </div>
-          <div class="modal-footer-actions">
-            <button type="button" class="btn btn-outline" data-pay-cancel>Cancel</button>
-            <button type="submit" class="btn btn-success" id="pay-save">Save Payment</button>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="pay-cancel">Cancel</button>
+            <button type="submit" class="btn btn-emerald" id="pay-save">Save Payment</button>
           </div>
         </form>
       `
     });
 
-    const partySel = body.querySelector("#pay-party");
-    const balBanner = body.querySelector("#pay-party-bal-banner");
-    const amtInput = body.querySelector("#pay-amount");
-
-    const updateBanner = () => {
-      const bal = outMap.get(partySel.value)?.outstanding || 0;
-      balBanner.innerHTML = `
-        <span>Current Balance:</span>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <strong class="num" style="color:${bal > 0 ? "var(--danger)" : "var(--success)"};">${esc(fmtINR(bal))}</strong>
-          ${bal > 0 ? `<button type="button" class="mini-action-btn" id="pay-fill-full">Fill Full</button>` : ""}
-        </div>
-      `;
-      balBanner.querySelector("#pay-fill-full")?.addEventListener("click", () => {
-        amtInput.value = String(bal);
-      });
-    };
-
-    updateBanner();
-    partySel.addEventListener("change", updateBanner);
-    body.querySelector("[data-pay-cancel]").addEventListener("click", () => closeModal());
-
-    body.querySelector("#payment-form").addEventListener("submit", async (e) => {
+    body.querySelector("#pay-cancel").addEventListener("click", () => closeModal(false));
+    body.querySelector("#pay-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const party = findPartyById(partySel.value);
-      const amount = round2(amtInput.value);
+      const party = findPartyById(body.querySelector("#pay-party").value);
+      const amount = round2(body.querySelector("#pay-amount").value);
       if (!party) {
         showToast("Please select a party.", "error");
         return;
       }
       if (amount <= 0) {
-        showToast("Enter a valid payment amount greater than ₹0.", "error");
+        showToast("Please enter a valid payment amount.", "error");
         return;
       }
-
       const payload = {
         PaymentDate: body.querySelector("#pay-date").value || getTodayISO(),
         PartyID: party.PartyID,
@@ -2387,285 +3635,548 @@
         Note: body.querySelector("#pay-note").value.trim()
       };
 
-      const saveBtn = body.querySelector("#pay-save");
-      saveBtn.disabled = true;
+      const btn = body.querySelector("#pay-save");
+      btn.disabled = true;
       setModalLocked(true);
-      saveBtn.innerHTML = `<span class="spinner"></span> Saving…`;
+      btn.innerHTML = `<span class="spinner"></span> Saving...`;
 
       try {
-        await apiPost("savePayment", payload);
+        await wsPost("savePayment", payload);
         await syncData({ silent: true });
         setModalLocked(false);
         closeModal(true);
         showToast(`Payment of ${fmtINR(amount)} recorded!`, "success");
         if (typeof onSaved === "function") onSaved();
-        else renderActiveView();
       } catch (err) {
         setModalLocked(false);
-        saveBtn.disabled = false;
-        saveBtn.textContent = "Save Payment";
-        showToast(err.message || "Failed to save payment.", "error");
+        if (err && err.isAuthLock) return;
+        btn.disabled = false;
+        btn.textContent = "Save Payment";
+        showToast((err && err.message) || "Failed to save payment.", "error");
       }
     });
   }
 
+  function compressLogoFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || !/^image\//i.test(file.type)) {
+        reject(new Error("Please select a valid image file (PNG/JPG/WEBP)."));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Unable to read image file."));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Invalid or corrupted image file."));
+        img.onload = () => {
+          const MAX_BYTES_CHARS = 24500; // strictly < 25KB Base64 string for Google Sheets cells
+          const tryRender = (maxW, format, quality) => {
+            const scale = Math.min(1, maxW / img.width);
+            let w = Math.max(1, Math.round(img.width * scale));
+            let h = Math.max(1, Math.round(img.height * scale));
+            if (h > 160) {
+              const hs = 160 / h;
+              h = 160;
+              w = Math.max(1, Math.round(w * hs));
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            if (format === "image/jpeg") {
+              ctx.fillStyle = "#FFFFFF";
+              ctx.fillRect(0, 0, w, h);
+            }
+            ctx.drawImage(img, 0, 0, w, h);
+            return canvas.toDataURL(format, quality);
+          };
+
+          // Try PNG first if source is PNG to preserve crisp transparent logos
+          if (file.type === "image/png") {
+            const pngUrl = tryRender(220, "image/png");
+            if (pngUrl.length <= MAX_BYTES_CHARS) {
+              resolve(pngUrl);
+              return;
+            }
+          }
+
+          // Fallback: progressively compress JPEG until strictly under 25KB
+          const widths = [220, 180, 150, 120];
+          const qualities = [0.82, 0.7, 0.58, 0.45, 0.32];
+          for (const w of widths) {
+            for (const q of qualities) {
+              const url = tryRender(w, "image/jpeg", q);
+              if (url.length <= MAX_BYTES_CHARS) {
+                resolve(url);
+                return;
+              }
+            }
+          }
+          resolve(tryRender(100, "image/jpeg", 0.3));
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
   function openSettingsModal() {
-    const s = state.settings || {};
     const gst = isGSTMode();
-    const selStateCode = resolveStateCode(s.StateCode, s.State);
+    const s = ws.settings || {};
+    const selState = gst ? resolveStateCode(s.StateCode, s.State) : "";
+    let currentLogoDataUrl = String(s.LogoDataURL || "").trim();
+
+    // Parse legacy BankDetails gently if structured fields are blank
+    const legacyBank = String(s.BankDetails || "").trim();
+
+    const needsInitialSyncNote = String(s.InitialSyncDone || "").trim().toLowerCase() !== "yes";
 
     const body = openModal({
-      title: gst ? "GST Business Settings" : "Non-GST Business Settings",
+      title: gst ? "GST Software Settings" : "Non-GST Software Settings",
       bodyHtml: `
-        <form id="settings-form" class="form-grid" novalidate>
-          <div class="field">
-            <label for="st-biz">Business Name *</label>
-            <input id="st-biz" type="text" class="input" placeholder="Your firm / shop name" value="${esc(s.BusinessName || "")}" />
+        <form id="st-form" class="form-grid" novalidate>
+          ${
+            needsInitialSyncNote
+              ? `<div class="sync-info-note">First-time save will auto-copy your Shop Name, Logo, Address, Phone &amp; Bank details to the other mode too. Future edits stay completely separate.</div>`
+              : ""
+          }
+          <!-- Shop Logo Upload -->
+          <div class="form-field">
+            <label>Shop Logo <span class="label-hint">(auto-compressed max 220px, &lt; 25KB)</span></label>
+            <div class="logo-upload-box">
+              <div class="logo-preview-frame" id="st-logo-preview">
+                ${currentLogoDataUrl ? `<img src="${esc(currentLogoDataUrl)}" alt="Shop Logo" />` : `<span>No Logo</span>`}
+              </div>
+              <div class="logo-upload-controls">
+                <div class="logo-upload-btns">
+                  <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0;">
+                    Upload Logo
+                    <input id="st-logo-input" type="file" accept="image/*" class="hidden" />
+                  </label>
+                  <button type="button" class="btn btn-danger-soft btn-sm ${currentLogoDataUrl ? "" : "hidden"}" id="st-logo-remove">Remove Logo</button>
+                </div>
+                <span class="logo-meta-note" id="st-logo-meta">${currentLogoDataUrl ? `Saved (${(currentLogoDataUrl.length / 1024).toFixed(1)} KB)` : "PNG or JPG — appears top-right on A4 PDF"}</span>
+              </div>
+            </div>
           </div>
-          <div class="field">
+
+          <div class="form-field">
+            <label for="st-biz">Shop / Business Name *</label>
+            <input id="st-biz" type="text" class="input" value="${esc(s.BusinessName || (getAuthSub() || {}).shopName || "")}" required />
+          </div>
+          <div class="form-field">
+            <label for="st-tagline">Tagline / Subtitle <span class="label-hint">(shown in teal invoice ribbon)</span></label>
+            <input id="st-tagline" type="text" class="input" value="${esc(s.Tagline || "")}" placeholder="e.g. Wholesale &amp; Retail Cloth Merchants" />
+          </div>
+          <div class="form-field">
             <label for="st-addr">Business Address</label>
-            <textarea id="st-addr" class="textarea" rows="2" placeholder="Full street address, city, pincode">${esc(s.Address || "")}</textarea>
+            <textarea id="st-addr" class="textarea">${esc(s.Address || "")}</textarea>
           </div>
-          <div class="field">
-            <label for="st-phone">Phone Number</label>
-            <input id="st-phone" type="tel" class="input" placeholder="Business phone / WhatsApp" value="${esc(s.Phone || "")}" />
-          </div>
-          ${gst ? `
-            <div class="field">
-              <label for="st-gstin">Business GSTIN</label>
-              <input id="st-gstin" type="text" class="input" maxlength="15" style="text-transform:uppercase;" placeholder="24ABCDE1234F1Z5" value="${esc(s.GSTIN || "")}" />
-            </div>
-            <div class="field">
-              <label for="st-state">State &amp; GST State Code</label>
-              <select id="st-state" class="select">
-                <option value="">-- Select State --</option>
-                ${INDIAN_STATES.map((st) => `
-                  <option value="${st.code}" data-state-name="${esc(st.name)}" ${selStateCode === st.code ? "selected" : ""}>
-                    ${st.code} - ${esc(st.name)}
-                  </option>
-                `).join("")}
-              </select>
-            </div>
-          ` : ""}
-          <div class="field">
-            <label for="st-upi">UPI ID (for QR code on PDF)</label>
-            <input id="st-upi" type="text" class="input" placeholder="e.g. mybusiness@upi" value="${esc(s.UPI_ID || "")}" />
-          </div>
-          ${gst ? `
-            <div class="field">
-              <label for="st-bank">Bank Details</label>
-              <textarea id="st-bank" class="textarea" rows="2" placeholder="Bank Name, A/C No, IFSC Code, Branch">${esc(s.BankDetails || "")}</textarea>
-            </div>
-          ` : ""}
           <div class="form-row-2">
-            <div class="field">
-              <label for="st-prefix">Invoice Prefix</label>
-              <input id="st-prefix" type="text" class="input" placeholder="${gst ? "GST/" : "BILL-"}" value="${esc(s.InvoicePrefix || "")}" />
+            <div class="form-field">
+              <label for="st-phone">Phone / Tel</label>
+              <input id="st-phone" type="tel" class="input" value="${esc(s.Phone || "")}" />
             </div>
-            <div class="field">
-              <label for="st-nextno">Next Invoice No</label>
-              <input id="st-nextno" type="number" inputmode="numeric" min="1" step="1" class="input num" placeholder="1" value="${esc(s.NextInvoiceNo != null ? String(s.NextInvoiceNo) : "1")}" />
+            <div class="form-field">
+              <label for="st-email">Email</label>
+              <input id="st-email" type="email" class="input" value="${esc(s.Email || "")}" placeholder="shop@email.com" />
             </div>
           </div>
-          <div class="field">
+          <div class="form-field">
+            <label for="st-website">Website</label>
+            <input id="st-website" type="text" class="input" value="${esc(s.Website || "")}" placeholder="www.myshop.com" />
+          </div>
+
+          ${
+            gst
+              ? `
+            <div class="settings-section-label">Tax Registration</div>
+            <div class="form-row-2">
+              <div class="form-field">
+                <label for="st-gstin">Business GSTIN</label>
+                <input id="st-gstin" type="text" class="input" maxlength="15" style="text-transform:uppercase;" value="${esc(s.GSTIN || "")}" placeholder="08ABCDE1234F1Z5" />
+              </div>
+              <div class="form-field">
+                <label for="st-pan">PAN Number</label>
+                <input id="st-pan" type="text" class="input" maxlength="10" style="text-transform:uppercase;" value="${esc(s.PAN || "")}" placeholder="ABCDE1234F" />
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="st-state">State &amp; GST Code</label>
+              <select id="st-state" class="select">
+                <option value="">Select State</option>
+                ${INDIAN_STATES.map((st) => `<option value="${st.code}" data-state-name="${esc(st.name)}" ${selState === st.code ? "selected" : ""}>${st.code} - ${esc(st.name)}</option>`).join("")}
+              </select>
+            </div>`
+              : ""
+          }
+
+          <div class="settings-section-label">Bank &amp; UPI Payment Details</div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="st-bank-name">Bank Name</label>
+              <input id="st-bank-name" type="text" class="input" value="${esc(s.BankName || "")}" placeholder="e.g. State Bank of India" />
+            </div>
+            <div class="form-field">
+              <label for="st-bank-branch">Branch</label>
+              <input id="st-bank-branch" type="text" class="input" value="${esc(s.BankBranch || "")}" placeholder="e.g. Main Bazar Branch" />
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="st-bank-acc">Account Number</label>
+              <input id="st-bank-acc" type="text" class="input" value="${esc(s.BankAccount || "")}" placeholder="123456789012" />
+            </div>
+            <div class="form-field">
+              <label for="st-bank-ifsc">IFSC Code</label>
+              <input id="st-bank-ifsc" type="text" class="input" style="text-transform:uppercase;" value="${esc(s.BankIFSC || "")}" placeholder="SBIN0001234" />
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="st-upi">UPI ID <span class="label-hint">(generates Pay using UPI QR on PDF)</span></label>
+            <input id="st-upi" type="text" class="input" value="${esc(s.UPI_ID || "")}" placeholder="shop@okaxis" />
+          </div>
+
+          <div class="settings-section-label">Bill Numbering &amp; Terms</div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="st-prefix">Bill Prefix</label>
+              <input id="st-prefix" type="text" class="input" value="${esc(s.InvoicePrefix || (gst ? `GST-${new Date().getFullYear()}-` : "BILL-"))}" />
+            </div>
+            <div class="form-field">
+              <label for="st-nextno">Next Bill No</label>
+              <input id="st-nextno" type="number" min="1" class="input" value="${esc(s.NextInvoiceNo || 1)}" />
+            </div>
+          </div>
+          <div class="form-field">
             <label for="st-terms">Terms &amp; Conditions</label>
-            <textarea id="st-terms" class="textarea" rows="2" placeholder="Goods once sold will not be taken back.">${esc(s.Terms || "")}</textarea>
+            <textarea id="st-terms" class="textarea" placeholder="Goods once sold will not be taken back.&#10;Subject to local jurisdiction only.">${esc(s.Terms || "")}</textarea>
           </div>
-          <div class="modal-footer-actions">
-            <button type="button" class="btn btn-outline" data-st-cancel>Cancel</button>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="st-cancel">Cancel</button>
             <button type="submit" class="btn btn-primary" id="st-save">Save Settings</button>
           </div>
         </form>
       `
     });
 
-    body.querySelector("[data-st-cancel]").addEventListener("click", () => closeModal());
-    body.querySelector("#settings-form").addEventListener("submit", async (e) => {
+    const logoInput = body.querySelector("#st-logo-input");
+    const logoPreview = body.querySelector("#st-logo-preview");
+    const logoMeta = body.querySelector("#st-logo-meta");
+    const logoRemoveBtn = body.querySelector("#st-logo-remove");
+
+    logoInput.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      logoMeta.textContent = "Compressing logo...";
+      try {
+        const dataUrl = await compressLogoFile(file);
+        currentLogoDataUrl = dataUrl;
+        logoPreview.innerHTML = `<img src="${esc(dataUrl)}" alt="Shop Logo" />`;
+        logoRemoveBtn.classList.remove("hidden");
+        const kb = (dataUrl.length / 1024).toFixed(1);
+        logoMeta.textContent = `Ready (${kb} KB) — click Save Settings to store`;
+        if (dataUrl.length >= 25000) {
+          showToast("Logo is slightly dense; try a simpler PNG/JPG for best results.", "warning");
+        }
+      } catch (err) {
+        logoMeta.textContent = (err && err.message) || "Failed to process image.";
+        showToast((err && err.message) || "Failed to process logo.", "error");
+      } finally {
+        logoInput.value = "";
+      }
+    });
+
+    logoRemoveBtn.addEventListener("click", () => {
+      currentLogoDataUrl = "";
+      logoPreview.innerHTML = `<span>No Logo</span>`;
+      logoRemoveBtn.classList.add("hidden");
+      logoMeta.textContent = "Logo removed — click Save Settings to apply";
+    });
+
+    body.querySelector("#st-cancel").addEventListener("click", () => closeModal(false));
+    body.querySelector("#st-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const bizName = body.querySelector("#st-biz").value.trim();
       if (!bizName) {
         showToast("Business Name is required.", "error");
         return;
       }
-
       const stSel = gst ? body.querySelector("#st-state") : null;
       const selOpt = stSel ? stSel.options[stSel.selectedIndex] : null;
 
+      const bankName = body.querySelector("#st-bank-name").value.trim();
+      const bankBranch = body.querySelector("#st-bank-branch").value.trim();
+      const bankAccount = body.querySelector("#st-bank-acc").value.trim();
+      const bankIfsc = body.querySelector("#st-bank-ifsc").value.trim().toUpperCase();
+
+      const composedBankSummary = [
+        bankName && `Bank: ${bankName}`,
+        bankBranch && `Branch: ${bankBranch}`,
+        bankAccount && `A/C: ${bankAccount}`,
+        bankIfsc && `IFSC: ${bankIfsc}`
+      ]
+        .filter(Boolean)
+        .join("\n");
+
       const payload = {
         BusinessName: bizName,
+        Tagline: body.querySelector("#st-tagline").value.trim(),
+        LogoDataURL: currentLogoDataUrl,
         Address: body.querySelector("#st-addr").value.trim(),
         Phone: body.querySelector("#st-phone").value.trim(),
+        Email: body.querySelector("#st-email").value.trim(),
+        Website: body.querySelector("#st-website").value.trim(),
         GSTIN: gst ? body.querySelector("#st-gstin").value.trim().toUpperCase() : "",
+        PAN: gst ? body.querySelector("#st-pan").value.trim().toUpperCase() : "",
         State: gst && selOpt && selOpt.dataset.stateName ? selOpt.dataset.stateName : "",
-        StateCode: gst && stSel ? (stSel.value || "") : "",
+        StateCode: gst && stSel ? stSel.value || "" : "",
+        BankName: bankName,
+        BankBranch: bankBranch,
+        BankAccount: bankAccount,
+        BankIFSC: bankIfsc,
+        BankDetails: composedBankSummary || legacyBank,
         UPI_ID: body.querySelector("#st-upi").value.trim(),
-        BankDetails: gst ? body.querySelector("#st-bank").value.trim() : "",
         InvoicePrefix: body.querySelector("#st-prefix").value.trim(),
         NextInvoiceNo: Math.max(1, Math.floor(toNum(body.querySelector("#st-nextno").value) || 1)),
         Terms: body.querySelector("#st-terms").value.trim()
       };
 
-      const saveBtn = body.querySelector("#st-save");
-      saveBtn.disabled = true;
+      const btn = body.querySelector("#st-save");
+      btn.disabled = true;
       setModalLocked(true);
-      saveBtn.innerHTML = `<span class="spinner"></span> Saving…`;
+      btn.innerHTML = `<span class="spinner"></span> Saving...`;
 
       try {
-        await apiPost("saveSettings", payload);
+        const saveRes = await wsPost("saveSettings", payload);
+        const otherMode = gst ? "NonGST" : "GST";
+        if (saveRes && (saveRes.syncedOtherMode === true || (saveRes.data && saveRes.data.syncedOtherMode === true))) {
+          try {
+            localStorage.removeItem(getCacheKey(otherMode));
+          } catch (_e) {}
+        }
         await syncData({ silent: true });
+        // Immediately reflect all newly saved fields locally even if backend sheet lacks new optional columns
+        ws.settings = { ...(ws.settings || {}), ...payload };
+        persistWorkspaceCache();
+        // Update authUser.shopLogo in localStorage & refresh header/launcher/PWA manifest branding
+        persistUserShopLogo(currentLogoDataUrl, bizName);
         setModalLocked(false);
         closeModal(true);
-        showToast("Settings saved!", "success");
+        showToast(
+          saveRes && saveRes.syncedOtherMode
+            ? "Settings saved & synced to both modes!"
+            : "Settings saved!",
+          "success"
+        );
       } catch (err) {
         setModalLocked(false);
-        saveBtn.disabled = false;
-        saveBtn.textContent = "Save Settings";
-        showToast(err.message || "Failed to save settings.", "error");
+        if (err && err.isAuthLock) return;
+        btn.disabled = false;
+        btn.textContent = "Save Settings";
+        showToast((err && err.message) || "Failed to save settings.", "error");
       }
     });
   }
 
   /* ---------------------------------------------------------
-     GLOBAL EVENT DELEGATION & BOOTSTRAP
+     GLOBAL EVENTS & INITIALIZATION
      --------------------------------------------------------- */
-  function bindGlobalEvents() {
-    // Launcher mode cards
-    dom.launcher.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-launch-mode]");
-      if (!btn) return;
-      enterMode(btn.dataset.launchMode);
+  function bindStaticEvents() {
+    // Hydrate password eye buttons
+    document.querySelectorAll(".pwd-toggle").forEach((btn) => {
+      if (!btn.innerHTML.trim()) btn.innerHTML = getEyeIconHtml(false);
     });
 
-    // Header actions
-    dom.btnSync.addEventListener("click", () => syncData({ silent: false }));
-    dom.syncBannerRetry.addEventListener("click", () => syncData({ silent: false }));
-    dom.btnSettings.addEventListener("click", openSettingsModal);
-    dom.btnSwitch.addEventListener("click", () => {
-      // Directly return to launcher & clear state immediately
-      switchSoftware();
+    // Global outside-click handler to close party search dropdown without leaking listeners
+    document.addEventListener("click", (ev) => {
+      const drop = $("nb-party-dropdown");
+      if (drop && !drop.classList.contains("hidden") && !ev.target.closest(".party-combo")) {
+        drop.classList.add("hidden");
+      }
     });
 
-    // Bottom navigation tabs
-    document.querySelectorAll(".nav-tab").forEach((btn) => {
+    // Global delegated password eye toggle
+    document.addEventListener("click", (e) => {
+      const toggle = e.target.closest("[data-toggle-pwd]");
+      if (!toggle) return;
+      const input = $(toggle.dataset.togglePwd);
+      if (!input) return;
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      toggle.setAttribute("aria-pressed", String(show));
+      toggle.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      toggle.innerHTML = getEyeIconHtml(show);
+    });
+
+    // Auth tabs & scroll-to-auth pricing CTAs
+    document.querySelectorAll("[data-auth-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        navigateTo(btn.dataset.tab);
+        switchAuthTab(btn.dataset.authTab);
+        if (btn.hasAttribute("data-scroll-auth")) {
+          const card = $("auth-card");
+          if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
       });
     });
 
-    // Modal close handlers
-    dom.modalClose.addEventListener("click", () => closeModal());
-    dom.modalBackdrop.addEventListener("click", () => closeModal());
+    // Sanitize signup username & phone live
+    $("su-username").addEventListener("input", (e) => {
+      const cleaned = e.target.value.toLowerCase().replace(/\s+/g, "");
+      if (e.target.value !== cleaned) e.target.value = cleaned;
+    });
+    $("su-phone").addEventListener("input", (e) => {
+      const cleaned = e.target.value.replace(/\D/g, "").slice(0, 10);
+      if (e.target.value !== cleaned) e.target.value = cleaned;
+    });
+
+    $("login-form").addEventListener("submit", handleLoginSubmit);
+    $("signup-form").addEventListener("submit", handleSignupSubmit);
+
+    // PWA Install buttons
+    $("landing-install-btn").addEventListener("click", openInstallAppModal);
+    $("btn-install-app").addEventListener("click", openInstallAppModal);
+
+    // Blocked screen actions
+    $("blocked-refresh-btn").addEventListener("click", (e) =>
+      verifySession({ showFeedback: true, triggerBtn: e.currentTarget })
+    );
+    $("blocked-logout-btn").addEventListener("click", handleLogout);
+
+    // Renewal screen actions
+    $("renewal-back-btn").addEventListener("click", () => {
+      if (renewalState.isLocked) return;
+      if (renewalState.previousScreen === "app-shell" && ws.activeMode) {
+        showScreen("app-shell");
+      } else {
+        showLauncher();
+      }
+    });
+    $("renewal-logout-btn").addEventListener("click", handleLogout);
+    $("plan-card-monthly").addEventListener("click", () => {
+      renewalState.selectedPlan = "monthly";
+      renderRenewalQrAndLinks();
+    });
+    $("plan-card-yearly").addEventListener("click", () => {
+      renewalState.selectedPlan = "yearly";
+      renderRenewalQrAndLinks();
+    });
+    $("renewal-copy-upi-btn").addEventListener("click", async () => {
+      const upi = getPlatformConfig().OwnerUPI;
+      if (!upi) {
+        showToast("No UPI ID configured yet.", "warning");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(upi);
+        showToast(`UPI ID copied: ${upi}`, "success");
+      } catch (_e) {
+        const ta = document.createElement("textarea");
+        ta.value = upi;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        showToast(`UPI ID copied: ${upi}`, "success");
+      }
+    });
+    $("renewal-refresh-btn").addEventListener("click", (e) =>
+      verifySession({ showFeedback: true, triggerBtn: e.currentTarget })
+    );
+
+    // Launcher controls
+    $("launcher-sub-badge").addEventListener("click", () => {
+      if (!isAdminUser()) openRenewalScreen({ isLocked: false });
+    });
+    $("btn-change-password").addEventListener("click", openChangePasswordModal);
+    $("btn-logout").addEventListener("click", handleLogout);
+    $("btn-open-admin").addEventListener("click", () => {
+      if (window.AdminPanel) window.AdminPanel.open();
+    });
+    document.querySelectorAll("[data-launch-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => enterWorkspace(btn.dataset.launchMode));
+    });
+
+    // Billing workspace nav & controls
+    document.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+    $("btn-switch-software").addEventListener("click", showLauncher);
+    $("sb-switch-btn").addEventListener("click", showLauncher);
+    $("btn-sync").addEventListener("click", () => syncData({ silent: false }));
+    $("btn-settings").addEventListener("click", openSettingsModal);
+    $("sb-settings-btn").addEventListener("click", openSettingsModal);
+    $("sb-password-btn").addEventListener("click", openChangePasswordModal);
+    $("sb-logout-btn").addEventListener("click", handleLogout);
+
+    // Modal dismiss
+    $("modal-close").addEventListener("click", () => closeModal(false));
+    $("modal-overlay").addEventListener("click", (e) => {
+      if (e.target === $("modal-overlay")) closeModal(false);
+    });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !dom.modalRoot.classList.contains("hidden")) {
-        closeModal();
+      if (e.key === "Escape" && !$("modal-overlay").classList.contains("hidden")) {
+        closeModal(false);
       }
     });
 
-    // Delegated clicks inside App Main (Dashboard & Bills card buttons + Settings prompt)
-    $("app-main").addEventListener("click", (e) => {
-      if (e.target.closest("[data-open-settings]")) {
-        openSettingsModal();
-        return;
-      }
-
-      const dashBtn = e.target.closest("[data-dash-action]");
-      if (dashBtn) {
-        const act = dashBtn.dataset.dashAction;
-        if (act === "new-bill") navigateTo("new-bill");
-        else if (act === "receive-payment") openReceivePaymentModal(null, () => renderDashboard());
-        else if (act === "pending") navigateTo("parties", { filter: "pending" });
-        else if (act === "all-bills") navigateTo("bills");
-        return;
-      }
-
-      const billActBtn = e.target.closest("[data-bill-action]");
-      if (billActBtn) {
-        const act = billActBtn.dataset.billAction;
-        const bill = findBill(billActBtn.dataset.billId, billActBtn.dataset.billNo);
-        if (!bill) {
-          showToast("Bill record not found. Try syncing.", "error");
-          return;
-        }
-        if (act === "pdf") {
-          handleDownloadBillPdf(bill);
-        } else if (act === "whatsapp") {
-          openWhatsApp(bill.PartyPhone, buildBillWhatsAppText(bill));
-        } else if (act === "delete") {
-          openConfirmDialog({
-            title: "Delete Bill",
-            message: `Delete bill <strong>${esc(bill.BillNo || bill.BillID)}</strong> for <strong>${esc(bill.PartyName)}</strong> (${esc(fmtINR(bill.GrandTotal))})? This cannot be undone.`,
-            confirmText: "Delete Bill",
-            danger: true,
-            onConfirm: async () => {
-              await apiPost("deleteBill", { BillID: bill.BillID, BillNo: bill.BillNo });
-              await syncData({ silent: true });
-              showToast("Bill deleted.", "success");
-              renderActiveView();
-            }
-          });
-        }
-      }
-    });
-  }
-
-  function registerServiceWorkerAndPWA() {
-    // Register relative Service Worker (GitHub Pages subpath-safe)
-    if ("serviceWorker" in navigator && (location.protocol === "https:" || location.protocol === "http:")) {
-      window.addEventListener("load", () => {
-        navigator.serviceWorker
-          .register("./sw.js", { scope: "./" })
-          .catch(() => {
-            // Silently ignore if SW registration is unavailable in the browser context
-          });
-      });
-    }
-
-    // Show clean "Install App" button on Launcher Screen when browser supports install prompt
+    // PWA install prompt event
     window.addEventListener("beforeinstallprompt", (e) => {
       e.preventDefault();
       deferredInstallPrompt = e;
-      if (dom.btnInstallApp) {
-        dom.btnInstallApp.classList.remove("hidden");
-      }
     });
+  }
 
-    if (dom.btnInstallApp) {
-      dom.btnInstallApp.addEventListener("click", async () => {
-        if (!deferredInstallPrompt) return;
-        dom.btnInstallApp.disabled = true;
-        try {
-          deferredInstallPrompt.prompt();
-          const { outcome } = await deferredInstallPrompt.userChoice;
-          if (outcome === "accepted") {
-            showToast("Installing Billing App…", "success");
-          }
-        } catch (_err) {
-          // User dismissed or browser aborted prompt
-        } finally {
-          deferredInstallPrompt = null;
-          dom.btnInstallApp.classList.add("hidden");
-          dom.btnInstallApp.disabled = false;
-        }
-      });
+  function registerServiceWorker() {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
     }
-
-    window.addEventListener("appinstalled", () => {
-      deferredInstallPrompt = null;
-      if (dom.btnInstallApp) {
-        dom.btnInstallApp.classList.add("hidden");
-      }
-      showToast("Billing App installed!", "success");
-    });
   }
 
-  function init() {
-    bindGlobalEvents();
-    registerServiceWorkerAndPWA();
+  function bootstrap() {
+    applyPlatformConfigToUI(getPlatformConfig());
+    bindStaticEvents();
+    registerServiceWorker();
+    fetchPublicConfig();
+
+    const token = getAuthToken();
+    const user = getAuthUser();
+    if (token && user) {
+      showLauncher();
+      verifySession({ showFeedback: false });
+    } else {
+      showScreen("landing-screen");
+    }
   }
+
+  // Expose safe bridge for admin.js
+  window.SaaSApp = {
+    API_URL,
+    getToken: getAuthToken,
+    getAuthUser,
+    getAuthSub,
+    getPlatformConfig,
+    setPlatformConfig,
+    apiGet,
+    apiPost,
+    handleAuthLock,
+    showScreen,
+    showLauncher,
+    openModal,
+    closeModal,
+    setModalLocked,
+    showToast,
+    esc,
+    fmtDate,
+    fmtINR,
+    normalizeWhatsAppPhone,
+    getEyeIconHtml,
+    getStateNameByCode
+  };
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", init);
+    document.addEventListener("DOMContentLoaded", bootstrap);
   } else {
-    init();
+    bootstrap();
   }
 })();
