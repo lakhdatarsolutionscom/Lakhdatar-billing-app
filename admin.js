@@ -296,6 +296,9 @@
     if (shop.bucket === "blocked") {
       return `<span class="badge badge-blocked">Blocked</span>`;
     }
+    if (/pending\s*payment/i.test(String(shop.planName || ""))) {
+      return `<span class="badge badge-warning">Payment Pending</span>`;
+    }
     if (shop.daysLeft === null) {
       return `<span class="badge badge-active">${esc(shop.status || "Active")}</span>`;
     }

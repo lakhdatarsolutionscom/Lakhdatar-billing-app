@@ -86,6 +86,7 @@
     isLocked: false,
     previousScreen: "launcher-screen"
   };
+  let signupPlanChoice = "Trial"; // "Trial" | "Monthly" | "Yearly"
 
   function uid() {
     uidSeq += 1;
@@ -540,15 +541,20 @@
     const src = raw && typeof raw === "object" ? raw : existing;
     const expiryDate = parseDateISO(src.expiryDate || src.ExpiryDate || src.validTill || src.ValidTill || "");
     const daysLeft = computeDaysLeft(expiryDate, src.daysLeft ?? src.DaysLeft);
+    const planName = String(src.planName || src.PlanName || "Free Trial").trim();
     const status = String(src.status || src.Status || (daysLeft !== null && daysLeft < 0 ? "Expired" : "Active")).trim();
+    const isPendingPayment = Boolean(
+      src.isPendingPayment === true || /pending\s*payment/i.test(planName)
+    );
     return {
       shopId: String(src.shopId || src.ShopID || (userFallback && userFallback.shopId) || "").trim(),
       shopName: String(src.shopName || src.ShopName || (userFallback && userFallback.shopName) || "").trim(),
-      planName: String(src.planName || src.PlanName || "Free Trial").trim(),
+      planName,
       expiryDate,
       daysLeft,
       status,
-      isExpired: status.toLowerCase() === "expired" || (daysLeft !== null && daysLeft < 0),
+      isPendingPayment,
+      isExpired: isPendingPayment || status.toLowerCase() === "expired" || (daysLeft !== null && daysLeft < 0),
       isBlocked: status.toLowerCase() === "blocked" || status.toLowerCase() === "suspended"
     };
   }
@@ -623,6 +629,42 @@
         supportLink.classList.add("hidden");
       }
     }
+    updateSignupPlanUI();
+  }
+
+  function updateSignupPlanUI() {
+    const cfg = getPlatformConfig();
+    const choice = signupPlanChoice === "Monthly" || signupPlanChoice === "Yearly" ? signupPlanChoice : "Trial";
+    signupPlanChoice = choice;
+
+    document.querySelectorAll("[data-signup-plan]").forEach((pill) => {
+      const active = pill.dataset.signupPlan === choice;
+      pill.classList.toggle("active", active);
+      pill.setAttribute("aria-pressed", String(active));
+    });
+
+    const submitBtn = $("signup-submit");
+    const noteEl = $("signup-direct-note");
+    if (submitBtn) {
+      if (choice === "Monthly") {
+        submitBtn.className = "btn btn-primary btn-block btn-lg";
+        submitBtn.textContent = `Create Account & Pay ₹${Number(cfg.MonthlyPrice).toLocaleString("en-IN")}`;
+      } else if (choice === "Yearly") {
+        submitBtn.className = "btn btn-primary btn-block btn-lg";
+        submitBtn.textContent = `Create Account & Pay ₹${Number(cfg.YearlyPrice).toLocaleString("en-IN")}`;
+      } else {
+        submitBtn.className = "btn btn-emerald btn-block btn-lg";
+        submitBtn.textContent = `Start ${cfg.TrialDays}-Day Free Trial`;
+      }
+    }
+    if (noteEl) {
+      noteEl.classList.toggle("hidden", choice === "Trial");
+    }
+  }
+
+  function setSignupPlanChoice(choice) {
+    signupPlanChoice = choice === "Monthly" || choice === "Yearly" ? choice : "Trial";
+    updateSignupPlanUI();
   }
 
   /* ---------------------------------------------------------
@@ -941,9 +983,10 @@
     $("renewal-payee-name").textContent = cfg.OwnerPayeeName || cfg.PlatformName;
     $("renewal-upi-id").textContent = cfg.OwnerUPI || "Not configured";
 
+    const txNotePrefix = sub.isPendingPayment ? "NewPlan" : "Renewal";
     const upiUri = window.BillingPDF
-      ? window.BillingPDF.buildUpiUri(cfg.OwnerUPI, cfg.OwnerPayeeName || cfg.PlatformName, selectedPrice, `Renewal-${shopId}`)
-      : `upi://pay?pa=${encodeURIComponent(cfg.OwnerUPI)}&pn=${encodeURIComponent(cfg.OwnerPayeeName || cfg.PlatformName)}&am=${selectedPrice}&cu=INR&tn=Renewal-${encodeURIComponent(shopId)}`;
+      ? window.BillingPDF.buildUpiUri(cfg.OwnerUPI, cfg.OwnerPayeeName || cfg.PlatformName, selectedPrice, `${txNotePrefix}-${shopId}`)
+      : `upi://pay?pa=${encodeURIComponent(cfg.OwnerUPI)}&pn=${encodeURIComponent(cfg.OwnerPayeeName || cfg.PlatformName)}&am=${selectedPrice}&cu=INR&tn=${txNotePrefix}-${encodeURIComponent(shopId)}`;
 
     const openUpiBtn = $("renewal-open-upi-btn");
     if (openUpiBtn) {
@@ -974,18 +1017,20 @@
       }
     }
 
+    const actionLabel = sub.isPendingPayment ? "new plan activation" : "renewal";
     const waText =
-      `Hello ${cfg.PlatformName}! I have paid ₹${selectedPrice} for renewal.\n\n` +
+      `Hello ${cfg.PlatformName}! I have paid ₹${selectedPrice} for ${actionLabel}.\n\n` +
       `Shop Name: ${shopName}\n` +
       `Shop ID: ${shopId}\n` +
       `Username: ${user.username || "-"}\n` +
       `Selected Plan: ${selectedLabel}\n` +
-      `Current Expiry: ${sub.expiryDate ? fmtDate(sub.expiryDate) : "-"}\n\n` +
-      `Attaching payment screenshot below. Please activate my shop!`;
+      `Amount Paid: ₹${selectedPrice}\n` +
+      (sub.expiryDate && !sub.isPendingPayment ? `Current Expiry: ${fmtDate(sub.expiryDate)}\n` : "") +
+      `\nAttaching payment screenshot below. Please activate my shop!`;
     $("renewal-whatsapp-btn").href = buildWhatsAppUrl(cfg.OwnerWhatsApp, waText);
   }
 
-  function openRenewalScreen({ isLocked = false, message = "" } = {}) {
+  function openRenewalScreen({ isLocked = false, message = "", preferredPlan = "" } = {}) {
     const user = getAuthUser() || {};
     const sub = getAuthSub() || {};
     const currentScreen = getActiveScreenId();
@@ -994,11 +1039,28 @@
     }
     renewalState.isLocked = Boolean(isLocked);
 
+    // Pre-select Monthly / Yearly from explicit choice or Pending Payment planName
+    const planLower = String(preferredPlan || sub.planName || "").toLowerCase();
+    if (planLower.includes("monthly")) {
+      renewalState.selectedPlan = "monthly";
+    } else if (planLower.includes("yearly")) {
+      renewalState.selectedPlan = "yearly";
+    }
+
     $("renewal-back-btn").classList.toggle("hidden", renewalState.isLocked);
 
     const badge = $("renewal-status-badge");
     const iconWrap = $("renewal-icon-wrap");
-    if (renewalState.isLocked || sub.isExpired) {
+    const shopName = sub.shopName || user.shopName || "My Shop";
+    const shopId = sub.shopId || user.shopId || "—";
+
+    if (sub.isPendingPayment) {
+      badge.className = "badge badge-pending-step";
+      badge.textContent = "Final Step: Complete Payment";
+      iconWrap.className = "lock-icon-circle lock-icon-blue";
+      $("renewal-title").textContent = "Activate Your Shop Account";
+      $("renewal-subtitle").textContent = `Your shop (${shopName} • ${shopId}) is ready! Complete the UPI payment below to unlock billing.`;
+    } else if (renewalState.isLocked || sub.isExpired) {
       badge.className = "badge badge-expired";
       badge.textContent = "Subscription Expired";
       iconWrap.className = "lock-icon-circle lock-icon-red";
@@ -1016,10 +1078,14 @@
         "Extend your subscription early so your shop billing never pauses. Extra days are added on top of your current plan.";
     }
 
-    $("renewal-shop-name").textContent = sub.shopName || user.shopName || "My Shop";
-    $("renewal-shop-id").textContent = sub.shopId || user.shopId || "—";
+    $("renewal-shop-name").textContent = shopName;
+    $("renewal-shop-id").textContent = shopId;
     $("renewal-plan-name").textContent = sub.planName || "Free Trial";
-    $("renewal-expiry-date").textContent = sub.expiryDate ? fmtDate(sub.expiryDate) : "—";
+    $("renewal-expiry-date").textContent = sub.isPendingPayment
+      ? "Pending Activation"
+      : sub.expiryDate
+      ? fmtDate(sub.expiryDate)
+      : "—";
 
     renderRenewalQrAndLinks();
     showScreen("renewal-screen");
@@ -1311,6 +1377,7 @@
     }
 
     const btn = $("signup-submit");
+    const chosenPlan = signupPlanChoice;
     btn.disabled = true;
     progEl.classList.remove("hidden");
     btn.innerHTML = `<span class="spinner"></span> Creating Your Shop...`;
@@ -1318,11 +1385,58 @@
     try {
       const json = await rawPost({
         action: "signup",
-        data: { shopName, ownerName, phone, username, password }
+        data: { shopName, ownerName, phone, username, password, planChoice: chosenPlan }
       });
 
-      if (!json || json.status !== "success") {
-        errEl.textContent = (json && (json.message || json.error)) || "Could not create shop. Please try again.";
+      if (!json) {
+        errEl.textContent = "Empty response from server. Please try again.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      // Direct Monthly/Yearly signup returns status === "expired" with authToken + pending subscription
+      if (json.status === "expired") {
+        const token = String(json.token || (json.data && json.data.token) || "").trim();
+        const userObj = json.user || (json.data && json.data.user) || { username, ownerName, shopName, phone };
+        const rawSub =
+          json.subscription ||
+          json.sub ||
+          json.authSub ||
+          (json.data && (json.data.subscription || json.data.sub)) ||
+          {};
+        const planFallback =
+          chosenPlan === "Monthly"
+            ? "Monthly Plan (Pending Payment)"
+            : chosenPlan === "Yearly"
+            ? "Yearly Plan (Pending Payment)"
+            : rawSub.planName || "Pending Payment";
+
+        saveAuthSession({
+          token,
+          user: userObj,
+          sub: {
+            ...rawSub,
+            shopName: rawSub.shopName || userObj.shopName || shopName,
+            planName: rawSub.planName || planFallback,
+            status: rawSub.status || "Expired",
+            isPendingPayment: true
+          },
+          platformConfig: json.platformConfig || (json.data && json.data.platformConfig) || null
+        });
+
+        $("signup-form").reset();
+        setSignupPlanChoice("Trial");
+        openRenewalScreen({
+          isLocked: true,
+          message: json.message || "",
+          preferredPlan: chosenPlan
+        });
+        showToast("Shop created! Complete UPI payment to activate.", "success");
+        return;
+      }
+
+      if (json.status !== "success") {
+        errEl.textContent = (json.message || json.error) || "Could not create shop. Please try again.";
         errEl.classList.remove("hidden");
         return;
       }
@@ -1335,6 +1449,7 @@
       }
 
       $("signup-form").reset();
+      setSignupPlanChoice("Trial");
       routeAfterAuth(json, username);
       showToast(`🎉 Welcome! ${shopName} workspace is ready.`, "success");
     } catch (err) {
@@ -1343,7 +1458,7 @@
     } finally {
       progEl.classList.add("hidden");
       btn.disabled = false;
-      btn.textContent = "Start Free Trial";
+      updateSignupPlanUI();
     }
   }
 
@@ -4009,15 +4124,23 @@
       toggle.innerHTML = getEyeIconHtml(show);
     });
 
-    // Auth tabs & scroll-to-auth pricing CTAs
+    // Auth tabs, pricing plan cards & scroll-to-auth CTAs
     document.querySelectorAll("[data-auth-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (btn.dataset.pickPlan) {
+          setSignupPlanChoice(btn.dataset.pickPlan);
+        }
         switchAuthTab(btn.dataset.authTab);
         if (btn.hasAttribute("data-scroll-auth")) {
           const card = $("auth-card");
           if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
         }
       });
+    });
+
+    // Signup form 3-pill plan selector
+    document.querySelectorAll("[data-signup-plan]").forEach((pill) => {
+      pill.addEventListener("click", () => setSignupPlanChoice(pill.dataset.signupPlan));
     });
 
     // Sanitize signup username & phone live

@@ -143,6 +143,19 @@
 
             <!-- Signup Form -->
             <form id="signup-form" class="auth-form hidden" novalidate>
+              <!-- Plan Choice 3-Pill Selector -->
+              <div class="signup-plan-pills" role="radiogroup" aria-label="Select Plan">
+                <button type="button" class="plan-pill active" data-signup-plan="Trial" aria-pressed="true">
+                  Free Trial (₹0)
+                </button>
+                <button type="button" class="plan-pill" data-signup-plan="Monthly" aria-pressed="false">
+                  Monthly (₹<span data-monthly-price>149</span>)
+                </button>
+                <button type="button" class="plan-pill" data-signup-plan="Yearly" aria-pressed="false">
+                  Yearly (₹<span data-yearly-price>999</span>)
+                </button>
+              </div>
+
               <div class="form-field">
                 <label for="su-shop-name">Shop / Business Name *</label>
                 <input
@@ -218,8 +231,11 @@
               </div>
 
               <button type="submit" id="signup-submit" class="btn btn-emerald btn-block btn-lg">
-                Start Free Trial
+                Start 7-Day Free Trial
               </button>
+              <p id="signup-direct-note" class="signup-direct-note hidden">
+                Step 1: Account creates your private shop sheet. Step 2: Scan UPI QR to activate instantly.
+              </p>
               <p class="auth-switch-hint">
                 Already have an account? <button type="button" class="link-inline" data-auth-tab="login">Login here</button>
               </p>
@@ -263,16 +279,33 @@
         </div>
       </section>
 
-      <!-- Simple Pricing Strip -->
+      <!-- 3-Card Pricing Section -->
       <section class="pricing-section" id="pricing">
         <div class="container">
           <div class="pricing-banner">
             <div class="pricing-intro">
               <span class="badge badge-trial-pill"><span data-trial-days>7</span>-Day Free Trial</span>
               <h2>Simple, transparent shop pricing</h2>
-              <p>Try everything free for <span data-trial-days>7</span> days. No hidden charges, no credit card needed.</p>
+              <p>Start free for <span data-trial-days>7</span> days or activate Monthly / Yearly directly. No hidden charges.</p>
             </div>
             <div class="pricing-cards">
+              <!-- Card 1: Free Trial -->
+              <div class="price-card price-card-trial">
+                <div class="price-card-label"><span data-trial-days>7</span>-Day Free Trial</div>
+                <div class="price-amount">
+                  <span class="price-currency">₹</span><span class="price-num">0</span><span class="price-period">/ <span data-trial-days>7</span> days</span>
+                </div>
+                <ul class="price-perks">
+                  <li>Full GST &amp; Non-GST Access</li>
+                  <li>Test A4 PDF &amp; UPI QR</li>
+                  <li>No Payment Needed Today</li>
+                </ul>
+                <button type="button" class="btn btn-teal btn-block" data-pick-plan="Trial" data-auth-tab="signup" data-scroll-auth>
+                  Start <span data-trial-days>7</span>-Day Free Trial
+                </button>
+              </div>
+
+              <!-- Card 2: Monthly Plan -->
               <div class="price-card">
                 <div class="price-card-label">Monthly Plan</div>
                 <div class="price-amount">
@@ -283,25 +316,26 @@
                   <li>Unlimited PDFs &amp; UPI QR</li>
                   <li>Private Shop Google Sheet</li>
                 </ul>
-                <button type="button" class="btn btn-secondary btn-block" data-auth-tab="signup" data-scroll-auth>
-                  Start <span data-trial-days>7</span>-Day Free Trial
+                <button type="button" class="btn btn-secondary btn-block" data-pick-plan="Monthly" data-auth-tab="signup" data-scroll-auth>
+                  Buy Monthly - ₹<span data-monthly-price>149</span>
                 </button>
               </div>
 
+              <!-- Card 3: Yearly Plan -->
               <div class="price-card price-card-featured">
-                <span class="best-value-badge">Best Value</span>
+                <span class="best-value-badge">BEST VALUE</span>
                 <div class="price-card-label">Yearly Plan</div>
                 <div class="price-amount">
                   <span class="price-currency">₹</span><span data-yearly-price>999</span><span class="price-period">/yr</span>
                 </div>
-                <div class="price-savings" id="landing-yearly-savings">Save big every year</div>
+                <div class="price-savings" id="landing-yearly-savings">Save ₹789/yr vs Monthly</div>
                 <ul class="price-perks">
                   <li>Everything in Monthly Plan</li>
                   <li>Priority WhatsApp Support</li>
                   <li>12 Months Uninterrupted Access</li>
                 </ul>
-                <button type="button" class="btn btn-primary btn-block" data-auth-tab="signup" data-scroll-auth>
-                  Start <span data-trial-days>7</span>-Day Free Trial
+                <button type="button" class="btn btn-primary btn-block" data-pick-plan="Yearly" data-auth-tab="signup" data-scroll-auth>
+                  Buy Yearly - ₹<span data-yearly-price>999</span>
                 </button>
               </div>
             </div>
@@ -448,7 +482,7 @@
                 </div>
               </div>
               <a id="renewal-open-upi-btn" href="#" class="btn btn-outline-blue btn-sm btn-block">
-                Pay with UPI App on Phone
+                Pay via UPI App
               </a>
             </div>
           </div>

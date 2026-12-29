@@ -4,7 +4,7 @@
    CRITICAL: NEVER caches script.google.com or script.googleusercontent.com
    ========================================================= */
 
-const CACHE_NAME = "smart-bill-pro-shell-v4";
+const CACHE_NAME = "smart-bill-pro-shell-v5";
 
 const APP_SHELL_FILES = [
   "./index.html",
