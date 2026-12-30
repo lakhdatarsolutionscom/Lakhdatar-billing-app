@@ -535,11 +535,18 @@
   }
 
   /* ---------------------------------------------------------
-     CORPORATE BILL PDF (GST & NON-GST)
-     downloadBillPDF(bill, settings, mode, platformConfig)
+     CORPORATE BILL / CREDIT NOTE / DEBIT NOTE PDF (GST & NON-GST)
+     downloadBillPDF(bill, settings, mode, platformConfig, docOpts)
+     downloadNotePDF(note, settings, mode, platformConfig)
      --------------------------------------------------------- */
-  async function downloadBillPDF(bill = {}, settings = {}, mode = "GST", platformConfig = null) {
+  async function downloadBillPDF(bill = {}, settings = {}, mode = "GST", platformConfig = null, docOpts = null) {
     const isGst = mode === "GST";
+    const opts = docOpts && typeof docOpts === "object" ? docOpts : {};
+    const isNote = Boolean(opts.isNote);
+    const noteType = isNote ? (String(opts.noteType || bill.NoteType || "Credit").toLowerCase() === "debit" ? "Debit" : "Credit") : "";
+    const isCreditNote = isNote && noteType === "Credit";
+    const isDebitNote = isNote && noteType === "Debit";
+
     const safeBill = bill && typeof bill === "object" ? bill : {};
     const safeSettings = settings && typeof settings === "object" ? settings : {};
     const cfg = getStoredPlatformConfig(platformConfig);
@@ -547,16 +554,19 @@
 
     const doc = createPdfDoc();
     const items = parseItems(safeBill.ItemsJSON);
-    const extra = parseExtra(safeBill.ExtraJSON);
+    const extra = isNote ? {} : parseExtra(safeBill.ExtraJSON);
 
     const bizName = pdfText(safeSettings.BusinessName, "Business Name");
     const bizGstin = isGst ? pdfText(safeSettings.GSTIN) : "";
     const bizPan = isGst ? pdfText(safeSettings.PAN) : "";
-    const bizUpi = pdfText(safeSettings.UPI_ID);
+    const bizUpi = isCreditNote ? "" : pdfText(safeSettings.UPI_ID); // Never show UPI QR on Credit Note
     const terms = pdfText(safeSettings.Terms);
 
-    const billNo = pdfText(safeBill.BillNo || safeBill.BillID, "-");
-    const billDate = fmtDateDisplay(safeBill.BillDate);
+    const billNo = pdfText(
+      isNote ? safeBill.NoteNo || safeBill.NoteID : safeBill.BillNo || safeBill.BillID,
+      "-"
+    );
+    const billDate = fmtDateDisplay(isNote ? safeBill.NoteDate || safeBill.BillDate : safeBill.BillDate);
     const partyName = pdfText(safeBill.PartyName, "Customer");
     const partyAddr = pdfText(safeBill.PartyAddress);
     const partyPhone = pdfText(safeBill.PartyPhone);
@@ -680,11 +690,14 @@
         : Math.max(0, round2(grandTotal - paidAmount));
     const payMode = pdfText(safeBill.PaymentMode);
 
-    // Load Logo + UPI QR + Website QR in parallel
-    const qrAmt = balanceDue > 0 ? balanceDue : grandTotal;
+    // Load Logo + UPI QR (omitted on Credit Note!) + Website QR in parallel
+    const qrAmt = isDebitNote ? grandTotal : balanceDue > 0 ? balanceDue : grandTotal;
+    const qrTag = isDebitNote ? `DN ${billNo}` : `Bill ${billNo}`;
     const [logoInfo, upiQrDataUrl, websiteQrDataUrl] = await Promise.all([
       measureLogo(safeSettings.LogoDataURL),
-      bizUpi ? generateUpiQrDataUrl(bizUpi, bizName, qrAmt, `Bill ${billNo}`) : Promise.resolve(""),
+      !isCreditNote && bizUpi
+        ? generateUpiQrDataUrl(bizUpi, bizName, qrAmt, qrTag)
+        : Promise.resolve(""),
       showBrand && cfg.WebsiteURL ? generateQrDataUrl(cfg.WebsiteURL) : Promise.resolve("")
     ]);
 
@@ -719,11 +732,18 @@
       }
     }
 
-    // Center: TAX INVOICE / ESTIMATE / BILL
+    // Center: TAX INVOICE / ESTIMATE / BILL / CREDIT NOTE / DEBIT NOTE
+    const docHeading = isCreditNote
+      ? "CREDIT NOTE"
+      : isDebitNote
+      ? "DEBIT NOTE"
+      : isGst
+      ? "TAX INVOICE"
+      : "ESTIMATE / BILL";
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12);
-    doc.setTextColor(...C.indigo);
-    doc.text(isGst ? "TAX INVOICE" : "ESTIMATE / BILL", M_L + W / 2, y + 5.8, { align: "center" });
+    doc.setTextColor(...(isCreditNote ? C.emerald : isDebitNote ? [180, 83, 9] : C.indigo));
+    doc.text(docHeading, M_L + W / 2, y + 5.8, { align: "center" });
 
     // Right: ORIGINAL FOR RECIPIENT
     doc.setFont("helvetica", "bold");
@@ -732,7 +752,7 @@
     doc.text("ORIGINAL FOR RECIPIENT", PAGE_W - M_R - 3, y + 5.4, { align: "right" });
     y += stripH;
 
-    /* ---- 3. 2-COLUMN CUSTOMER & INVOICE META BOX (50% / 50%) ---- */
+    /* ---- 3. 2-COLUMN CUSTOMER & INVOICE/NOTE META BOX (50% / 50%) ---- */
     const colW = W / 2; // 95mm each
     const custRows = [["M/S", partyName]];
     if (partyAddr) custRows.push(["Address", partyAddr]);
@@ -740,11 +760,15 @@
     if (isGst && partyGstin) custRows.push(["GSTIN", partyGstin]);
     if (isGst && placeOfSupply) custRows.push(["Place of Supply", placeOfSupply]);
 
-    const metaRows = [
-      ["Invoice No.", billNo],
-      ["Invoice Date", billDate]
-    ];
-    if (isGst) {
+    const metaRows = isNote
+      ? [["Note No.", billNo], ["Note Date", billDate]]
+      : [["Invoice No.", billNo], ["Invoice Date", billDate]];
+
+    if (isNote) {
+      if (safeBill.OriginalBillNo) metaRows.push(["Original Invoice No.", pdfText(safeBill.OriginalBillNo)]);
+      if (safeBill.OriginalBillDate) metaRows.push(["Original Invoice Date", fmtDateDisplay(safeBill.OriginalBillDate)]);
+      if (safeBill.Reason) metaRows.push(["Reason", pdfText(safeBill.Reason)]);
+    } else if (isGst) {
       if (extra.ChallanNo) metaRows.push(["Challan No", pdfText(extra.ChallanNo)]);
       if (extra.ChallanDate) metaRows.push(["Challan Date", fmtDateDisplay(extra.ChallanDate)]);
       if (extra.EWayBillNo) metaRows.push(["E-Way Bill No.", pdfText(extra.EWayBillNo)]);
@@ -987,26 +1011,36 @@
     doc.text(fmtRs(grandTotal), PAGE_W - M_R - 2.2, y + 5.0, { align: "right" });
     y += totRowH;
 
-    // Compact Paid & Balance strip
+    // Compact Paid & Balance strip (for Invoices) OR Impact strip (for Credit/Debit Notes)
     const payStripH = 5.0;
     doc.setFillColor(...C.tintSoft);
     doc.setDrawColor(...C.border);
     doc.setLineWidth(0.25);
     doc.rect(M_L, y, W, payStripH, "FD");
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.3);
-    doc.setTextColor(...C.slate);
-    doc.text(`Paid${payMode ? ` (${payMode})` : ""}: `, M_L + 3, y + 3.5);
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(...C.emerald);
-    doc.text(fmtRs(paidAmount), M_L + 22 + (payMode ? doc.getTextWidth(` (${payMode})`) : 0), y + 3.5);
+    if (isNote) {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.4);
+      doc.setTextColor(...(isCreditNote ? C.emerald : [180, 83, 9]));
+      const impactText = isCreditNote
+        ? `Accounting Impact: Reduces ${partyName} Outstanding by ${fmtRs(grandTotal)}`
+        : `Accounting Impact: Increases ${partyName} Outstanding by ${fmtRs(grandTotal)}`;
+      doc.text(doc.splitTextToSize(impactText, W - 6)[0], M_L + 3, y + 3.5);
+    } else {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.3);
+      doc.setTextColor(...C.slate);
+      doc.text(`Paid${payMode ? ` (${payMode})` : ""}: `, M_L + 3, y + 3.5);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(...C.emerald);
+      doc.text(fmtRs(paidAmount), M_L + 22 + (payMode ? doc.getTextWidth(` (${payMode})`) : 0), y + 3.5);
 
-    doc.setFont("helvetica", "normal");
-    doc.setTextColor(...C.slate);
-    doc.text("Balance Due: ", PAGE_W - M_R - 28, y + 3.5, { align: "right" });
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(...(balanceDue > 0.004 ? C.red : C.emerald));
-    doc.text(fmtRs(balanceDue), PAGE_W - M_R - 2.5, y + 3.5, { align: "right" });
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(...C.slate);
+      doc.text("Balance Due: ", PAGE_W - M_R - 28, y + 3.5, { align: "right" });
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(...(balanceDue > 0.004 ? C.red : C.emerald));
+      doc.text(fmtRs(balanceDue), PAGE_W - M_R - 2.5, y + 3.5, { align: "right" });
+    }
     y += payStripH;
 
     /* ---- 5. AMOUNT IN WORDS ROW (WITH E & O.E.) ---- */
@@ -1163,7 +1197,7 @@
     doc.rect(M_L, y, W, btmH);
     doc.line(bRightX, y, bRightX, y + btmH);
 
-    // Left top header: Bank Details
+    // Left top header: Bank Details (Invoices & Debit Notes ONLY — omitted on Credit Note)
     doc.setFillColor(...C.tint);
     doc.rect(M_L + 0.2, y + 0.2, bLeftW - 0.4, 5.4, "F");
     doc.setDrawColor(...C.borderSoft);
@@ -1172,47 +1206,57 @@
     doc.setFont("helvetica", "bold");
     doc.setFontSize(7.8);
     doc.setTextColor(...C.navy);
-    doc.text("Bank Details", M_L + 3, y + 3.9);
+    doc.text(isCreditNote ? "Credit Note Adjustment" : "Bank Details", M_L + 3, y + 3.9);
 
-    // Bank details text (left sub-col) + Pay using UPI QR (right sub-col)
-    const qrSubW = upiQrDataUrl ? 34 : 0;
-    const bankTextW = bLeftW - qrSubW - 5;
-    const bankInfo = getStructuredBankLines(safeSettings);
-
-    let bky = y + 9.4;
-    if (bankInfo.rows.length > 0) {
-      bankInfo.rows.forEach(([k, v]) => {
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(7.1);
-        doc.setTextColor(...C.slate);
-        doc.text(k, M_L + 3, bky);
-        doc.text(":", M_L + 20.5, bky);
-        doc.setFont("helvetica", "normal");
-        doc.setTextColor(...C.navy);
-        const lines = doc.splitTextToSize(v, Math.max(24, bankTextW - 19));
-        doc.text(lines[0], M_L + 22.5, bky);
-        bky += 4.2;
-      });
-    } else if (bankInfo.legacy) {
+    if (isCreditNote) {
       doc.setFont("helvetica", "normal");
-      doc.setFontSize(7.1);
+      doc.setFontSize(7.5);
       doc.setTextColor(...C.dark);
-      doc.text(doc.splitTextToSize(bankInfo.legacy, bankTextW).slice(0, 5), M_L + 3, bky);
+      const cnNote = safeBill.OriginalBillNo
+        ? `This Credit Note of ${fmtRs(grandTotal)} has been adjusted against Invoice ${pdfText(safeBill.OriginalBillNo)} in your account ledger.`
+        : `This Credit Note of ${fmtRs(grandTotal)} has been credited to your account ledger and reduces your payable balance.`;
+      doc.text(doc.splitTextToSize(cnNote, bLeftW - 6).slice(0, 4), M_L + 3, y + 10.6);
     } else {
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(7.2);
-      doc.setTextColor(...C.muted);
-      doc.text("Add bank details in Shop Settings.", M_L + 3, bky + 4);
-    }
+      // Bank details text (left sub-col) + Pay using UPI QR (right sub-col)
+      const qrSubW = upiQrDataUrl ? 34 : 0;
+      const bankTextW = bLeftW - qrSubW - 5;
+      const bankInfo = getStructuredBankLines(safeSettings);
 
-    if (upiQrDataUrl) {
-      const qx = bRightX - 30;
-      const qy = y + 6.5;
-      doc.addImage(upiQrDataUrl, "PNG", qx, qy, 23, 23);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(6.8);
-      doc.setTextColor(...C.indigo);
-      doc.text("Pay using UPI", qx + 11.5, qy + 25.8, { align: "center" });
+      let bky = y + 9.4;
+      if (bankInfo.rows.length > 0) {
+        bankInfo.rows.forEach(([k, v]) => {
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(7.1);
+          doc.setTextColor(...C.slate);
+          doc.text(k, M_L + 3, bky);
+          doc.text(":", M_L + 20.5, bky);
+          doc.setFont("helvetica", "normal");
+          doc.setTextColor(...C.navy);
+          const lines = doc.splitTextToSize(v, Math.max(24, bankTextW - 19));
+          doc.text(lines[0], M_L + 22.5, bky);
+          bky += 4.2;
+        });
+      } else if (bankInfo.legacy) {
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(7.1);
+        doc.setTextColor(...C.dark);
+        doc.text(doc.splitTextToSize(bankInfo.legacy, bankTextW).slice(0, 5), M_L + 3, bky);
+      } else {
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(7.2);
+        doc.setTextColor(...C.muted);
+        doc.text("Add bank details in Shop Settings.", M_L + 3, bky + 4);
+      }
+
+      if (upiQrDataUrl) {
+        const qx = bRightX - 30;
+        const qy = y + 6.5;
+        doc.addImage(upiQrDataUrl, "PNG", qx, qy, 23, 23);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(6.8);
+        doc.setTextColor(...C.indigo);
+        doc.text("Pay using UPI", qx + 11.5, qy + 25.8, { align: "center" });
+      }
     }
 
     // Left middle header: Terms and Conditions
@@ -1265,7 +1309,14 @@
     doc.setFontSize(7.8);
     doc.setTextColor(...C.lightText);
     doc.text(
-      ["This is a computer generated invoice", "no signature required."],
+      [
+        isCreditNote
+          ? "This is a computer generated credit note"
+          : isDebitNote
+          ? "This is a computer generated debit note"
+          : "This is a computer generated invoice",
+        "no signature required."
+      ],
       rCenterX,
       y + 30.5,
       { align: "center" }
@@ -1283,7 +1334,20 @@
 
     /* ---- 8. ADMIN BRANDING + WEBSITE QR FOOTER BAR ---- */
     drawAdminFooterBar(doc, cfg, websiteQrDataUrl, true);
-    doc.save(getBillSaveFilename(safeBill, mode));
+    if (isNote) {
+      const def = isCreditNote ? "CN" : "DN";
+      const safeNo = sanitizeFilename(safeBill.NoteNo || safeBill.NoteID || def, def);
+      const safeParty = sanitizeFilename(safeBill.PartyName || "Customer", "Customer");
+      doc.save(`${safeNo}_${safeParty}.pdf`);
+    } else {
+      doc.save(getBillSaveFilename(safeBill, mode));
+    }
+  }
+
+  async function downloadNotePDF(note = {}, settings = {}, mode = "GST", platformConfig = null) {
+    const safeNote = note && typeof note === "object" ? note : {};
+    const noteType = String(safeNote.NoteType || "Credit").toLowerCase() === "debit" ? "Debit" : "Credit";
+    await downloadBillPDF(safeNote, settings, mode, platformConfig, { isNote: true, noteType });
   }
 
   /* ---------------------------------------------------------
@@ -1316,9 +1380,11 @@
 
     const openingBal = cleanZero(sum.openingBalance ?? sum.opening ?? p.OpeningBalance ?? 0);
     const totalBilled = cleanZero(sum.totalBilled ?? sum.billed ?? 0);
+    const totalDebitNotes = cleanZero(sum.totalDebitNotes ?? 0);
+    const totalCreditNotes = cleanZero(sum.totalCreditNotes ?? 0);
     const totalPaid = cleanZero(sum.totalPaid ?? sum.paid ?? 0);
     const netOutstanding = cleanZero(
-      sum.outstanding ?? sum.netOutstanding ?? openingBal + totalBilled - totalPaid
+      sum.outstanding ?? sum.netOutstanding ?? (openingBal + totalBilled + totalDebitNotes - totalCreditNotes - totalPaid)
     );
 
     const [logoInfo, upiQrDataUrl, websiteQrDataUrl] = await Promise.all([
@@ -1379,33 +1445,47 @@
     }
     y += pBoxH;
 
-    // 4-Box Summary Strip
-    const boxW = W / 4;
+    // Summary Strip (4 cols normally, or 6 cols when Credit/Debit Notes exist)
+    const hasNotesSummary = totalDebitNotes > 0.004 || totalCreditNotes > 0.004;
+    const stats = hasNotesSummary
+      ? [
+          ["OPENING BAL.", fmtRs(openingBal), C.navy],
+          ["BILLED", fmtRs(totalBilled), C.navy],
+          ["DEBIT NOTES (+)", fmtRs(totalDebitNotes), [180, 83, 9]],
+          ["CREDIT NOTES (-)", fmtRs(totalCreditNotes), C.emerald],
+          ["PAID", fmtRs(totalPaid), C.emerald],
+          [
+            "NET OUTSTANDING",
+            `${fmtRs(Math.abs(netOutstanding))}${netOutstanding < -0.004 ? " Cr" : ""}`,
+            netOutstanding > 0.004 ? C.red : C.emerald
+          ]
+        ]
+      : [
+          ["OPENING BALANCE", fmtRs(openingBal), C.navy],
+          ["TOTAL BILLED", fmtRs(totalBilled), C.navy],
+          ["TOTAL PAID", fmtRs(totalPaid), C.emerald],
+          [
+            "NET OUTSTANDING",
+            `${fmtRs(Math.abs(netOutstanding))}${netOutstanding < -0.004 ? " Cr" : ""}`,
+            netOutstanding > 0.004 ? C.red : C.emerald
+          ]
+        ];
+    const boxW = W / stats.length;
     doc.setFillColor(...C.white);
     doc.setDrawColor(...C.border);
     doc.setLineWidth(0.3);
     doc.rect(M_L, y, W, 15, "FD");
-    for (let i = 1; i < 4; i += 1) {
+    for (let i = 1; i < stats.length; i += 1) {
       doc.line(M_L + boxW * i, y, M_L + boxW * i, y + 15);
     }
-    const stats = [
-      ["OPENING BALANCE", fmtRs(openingBal), C.navy],
-      ["TOTAL BILLED", fmtRs(totalBilled), C.navy],
-      ["TOTAL PAID", fmtRs(totalPaid), C.emerald],
-      [
-        "NET OUTSTANDING",
-        `${fmtRs(Math.abs(netOutstanding))}${netOutstanding < -0.004 ? " Cr" : ""}`,
-        netOutstanding > 0.004 ? C.red : C.emerald
-      ]
-    ];
     stats.forEach(([lbl, val, col], idx) => {
       const cx = M_L + boxW * idx + boxW / 2;
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(6.6);
+      doc.setFontSize(hasNotesSummary ? 5.9 : 6.6);
       doc.setTextColor(...C.muted);
       doc.text(lbl, cx, y + 5.0, { align: "center" });
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(9.6);
+      doc.setFontSize(hasNotesSummary ? 7.8 : 9.6);
       doc.setTextColor(...col);
       doc.text(val, cx, y + 11.2, { align: "center" });
     });
@@ -1504,6 +1584,7 @@
 
   global.BillingPDF = {
     downloadBillPDF,
+    downloadNotePDF,
     downloadPartyStatementPDF,
     generateUpiQrDataUrl,
     buildUpiUri,

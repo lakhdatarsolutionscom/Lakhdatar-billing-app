@@ -358,6 +358,7 @@
               <button type="button" class="btn btn-outline-blue btn-sm" data-admin-action="extend30" data-shop-id="${esc(s.shopId)}">+1 Month</button>
               <button type="button" class="btn btn-emerald btn-sm" data-admin-action="extend365" data-shop-id="${esc(s.shopId)}">+1 Year</button>
               <button type="button" class="btn btn-secondary btn-sm" data-admin-action="edit" data-shop-id="${esc(s.shopId)}">Edit / Reset Pass</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-admin-action="restore" data-shop-id="${esc(s.shopId)}">Restore Backup</button>
             </div>
           </article>
         `;
@@ -466,9 +467,153 @@
           );
         } else if (act === "edit") {
           openEditShopModal(shop);
+        } else if (act === "restore") {
+          openAdminRestoreModal(shop);
         }
       });
     });
+  }
+
+  function openAdminRestoreModal(shop) {
+    let parsedBackup = null;
+    let parsedInfo = null;
+
+    const body = app().openModal({
+      title: `Restore Backup — ${shop.shopName}`,
+      bodyHtml: `<div id="ar-root"></div>`
+    });
+
+    function renderModal() {
+      const root = body.querySelector("#ar-root");
+      if (!root) return;
+      const isMismatch = Boolean(
+        parsedInfo &&
+          parsedInfo.valid &&
+          parsedInfo.shopId &&
+          shop.shopId &&
+          parsedInfo.shopId !== shop.shopId
+      );
+
+      root.innerHTML = `
+        <div class="backup-panel">
+          <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:10px 12px;font-size:13px;">
+            <span class="text-muted">Target Customer:</span><br/>
+            <strong>${esc(shop.shopName)}</strong> &bull; <strong>${esc(shop.shopId || "—")}</strong>
+          </div>
+
+          <label class="backup-file-picker" for="ar-file-input">
+            <strong>${parsedInfo && parsedInfo.valid ? "Choose a different .json backup file" : "Select Customer .json Backup File"}</strong>
+            <small>Recovers GST &amp; Non-GST sheets (recreates Google Sheet if deleted)</small>
+            <input id="ar-file-input" type="file" accept=".json,application/json" class="hidden" />
+          </label>
+
+          <div id="ar-err" class="form-alert form-alert-error hidden" role="alert"></div>
+
+          ${parsedInfo && parsedInfo.valid ? app().renderBackupPreviewHtml(parsedInfo) : ""}
+
+          ${
+            isMismatch
+              ? `<div class="form-alert form-alert-error" role="alert">Shop ID mismatch! This backup belongs to <strong>${esc(parsedInfo.shopName || "another shop")} (${esc(parsedInfo.shopId)})</strong>, not <strong>${esc(shop.shopName)} (${esc(shop.shopId)})</strong>. Cannot overwrite a different customer's sheet.</div>`
+              : ""
+          }
+
+          <div class="backup-warn-box">
+            Restoring will replace all current GST &amp; Non-GST records for <strong>${esc(shop.shopName)}</strong>. If the Google Sheet was deleted or trashed, a fresh sheet will be created and linked automatically.
+          </div>
+
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="ar-cancel">Cancel</button>
+            <button type="button" class="btn btn-danger-solid" id="ar-submit" ${!parsedInfo || !parsedInfo.valid || isMismatch ? "disabled" : ""}>Restore Customer Backup</button>
+          </div>
+        </div>
+      `;
+
+      root.querySelector("#ar-cancel").addEventListener("click", () => app().closeModal(false));
+
+      root.querySelector("#ar-file-input").addEventListener("change", (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const obj = JSON.parse(String(reader.result || ""));
+            const info = app().inspectBackupJson(obj);
+            if (!info.valid) {
+              parsedBackup = null;
+              parsedInfo = null;
+              renderModal();
+              const nextErr = body.querySelector("#ar-err");
+              if (nextErr) {
+                nextErr.textContent = info.error;
+                nextErr.classList.remove("hidden");
+              }
+              return;
+            }
+            parsedBackup = obj;
+            parsedInfo = info;
+            renderModal();
+          } catch (_e) {
+            parsedBackup = null;
+            parsedInfo = null;
+            renderModal();
+            const nextErr = body.querySelector("#ar-err");
+            if (nextErr) {
+              nextErr.textContent = "Invalid JSON file. Please select a Smart Bill backup (.json).";
+              nextErr.classList.remove("hidden");
+            }
+          }
+        };
+        reader.readAsText(file);
+      });
+
+      const submitBtn = root.querySelector("#ar-submit");
+      if (submitBtn) {
+        submitBtn.addEventListener("click", async () => {
+          if (!parsedBackup || !parsedInfo || !parsedInfo.valid || isMismatch) return;
+          const errEl = root.querySelector("#ar-err");
+          if (errEl) errEl.classList.add("hidden");
+          submitBtn.disabled = true;
+          app().setModalLocked(true);
+          submitBtn.innerHTML = `<span class="spinner"></span> Restoring...`;
+
+          try {
+            const res = await app().apiPost("adminRestoreShopBackup", {
+              targetShopId: shop.shopId,
+              backup: parsedBackup
+            });
+            const recreated = Boolean(res.restoreResult && res.restoreResult.sheetRecreated);
+            app().setModalLocked(false);
+            app().closeModal(true);
+            app().showToast(
+              recreated
+                ? `${shop.shopName}: New Google Sheet created & all data recovered!`
+                : `${shop.shopName}: Backup restored successfully!`,
+              "success"
+            );
+            await loadShops({ silent: true });
+          } catch (err) {
+            app().setModalLocked(false);
+            if (err && (err.isAuthLock || err.isUnauthorized)) return;
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Restore Customer Backup";
+            if (errEl) {
+              if (err && err.code === "SHOP_ID_MISMATCH") {
+                const bShop =
+                  (err.payload && (err.payload.backupShopName || err.payload.backupShopId)) ||
+                  (parsedInfo && (parsedInfo.shopName || parsedInfo.shopId)) ||
+                  "another shop";
+                errEl.textContent = `SHOP ID MISMATCH: This backup file belongs to ${bShop}. Cannot overwrite ${shop.shopName} (${shop.shopId}).`;
+              } else {
+                errEl.textContent = (err && err.message) || "Failed to restore customer backup.";
+              }
+              errEl.classList.remove("hidden");
+            }
+          }
+        });
+      }
+    }
+
+    renderModal();
   }
 
   function renderSettingsTab(container) {

@@ -131,9 +131,19 @@
     };
   }
 
+  const NOTE_REASONS = [
+    "Sales Return",
+    "Post-Sale Discount",
+    "Rate Difference",
+    "Damaged / Defective Goods",
+    "Short Supply",
+    "Freight / Extra Charge",
+    "Other"
+  ];
+
   const ws = {
     activeMode: null, // strictly "GST" | "NonGST" | null
-    currentTab: "dashboard", // "dashboard" | "new-bill" | "parties" | "ledger" | "bills"
+    currentTab: "dashboard", // "dashboard" | "new-bill" | "note-editor" | "parties" | "ledger" | "bills"
     selectedPartyId: null,
     isLoading: false,
     hasLoadedOnce: false,
@@ -142,12 +152,17 @@
     parties: [],
     bills: [],
     payments: [],
+    notes: [],
     partySearch: "",
     partyFilter: "all", // "all" | "pending" | "settled"
     billSearch: "",
     billDateFilter: "all", // "all" | "today" | "month" | "custom"
     billCustomDate: "",
-    draft: createEmptyDraft("GST")
+    billsViewTab: "invoices", // "invoices" | "notes"
+    noteFilter: "all", // "all" | "Credit" | "Debit"
+    noteSearch: "",
+    draft: createEmptyDraft("GST"),
+    noteDraft: null
   };
 
   const $ = (id) => document.getElementById(id);
@@ -580,6 +595,7 @@
     ws.parties = [];
     ws.bills = [];
     ws.payments = [];
+    ws.notes = [];
     ws.settings = {};
     ws.hasLoadedOnce = false;
   }
@@ -673,6 +689,7 @@
   const SCREEN_IDS = [
     "landing-screen",
     "blocked-screen",
+    "sheet-missing-screen",
     "renewal-screen",
     "launcher-screen",
     "admin-screen",
@@ -750,6 +767,14 @@
       return true;
     }
 
+    if (status === "sheet_missing") {
+      if (isAdminUser()) return false;
+      setModalLocked(false);
+      closeModal(true);
+      showSheetMissingScreen(json.message);
+      return true;
+    }
+
     return false;
   }
 
@@ -796,7 +821,10 @@
       throw makeLockError(json.status, json.message);
     }
     if (!json || json.status !== "success") {
-      throw new Error((json && (json.message || json.error)) || "Request failed.");
+      const err = new Error((json && (json.message || json.error)) || "Request failed.");
+      if (json && json.code) err.code = json.code;
+      err.payload = json;
+      throw err;
     }
     return json;
   }
@@ -813,7 +841,10 @@
       throw makeLockError(json.status, json.message);
     }
     if (!json || json.status !== "success") {
-      throw new Error((json && (json.message || json.error)) || "Operation failed.");
+      const err = new Error((json && (json.message || json.error)) || "Operation failed.");
+      if (json && json.code) err.code = json.code;
+      err.payload = json;
+      throw err;
     }
     return json;
   }
@@ -965,6 +996,37 @@
       waBtn.href = buildWhatsAppUrl(cfg.OwnerWhatsApp, text);
     }
     showScreen("blocked-screen");
+  }
+
+  function showSheetMissingScreen(customMsg) {
+    const user = getAuthUser() || {};
+    const sub = getAuthSub() || {};
+    const cfg = getPlatformConfig();
+    const shopName = sub.shopName || user.shopName || "My Shop";
+    const shopId = sub.shopId || user.shopId || "—";
+
+    const msgEl = $("sheet-missing-message");
+    if (msgEl) {
+      msgEl.textContent =
+        customMsg ||
+        "Your shop's Google Sheet appears to be deleted or moved to Trash. Upload your saved .json backup file below to recreate a fresh sheet and recover all your data.";
+    }
+
+    const meta = $("sheet-missing-shop-meta");
+    if (meta) {
+      meta.innerHTML = `
+        <div><strong>Shop:</strong> ${esc(shopName)}</div>
+        <div><strong>Shop ID:</strong> ${esc(shopId)}</div>
+        <div><strong>Username:</strong> ${esc(user.username || "—")}</div>
+      `;
+    }
+
+    const waBtn = $("sheet-missing-whatsapp-btn");
+    if (waBtn) {
+      const text = `Hello ${cfg.PlatformName} Support, my shop's Google Sheet appears to be missing or deleted. Please help recover it.\nShop: ${shopName}\nShop ID: ${shopId}\nUsername: ${user.username || "-"}`;
+      waBtn.href = buildWhatsAppUrl(cfg.OwnerWhatsApp, text);
+    }
+    showScreen("sheet-missing-screen");
   }
 
   function renderRenewalQrAndLinks() {
@@ -1730,15 +1792,82 @@
     return Math.max(0, round2(toNum(payment && payment.Amount) - allocatedSum));
   }
 
+  function normalizeNote(raw) {
+    let items = [];
+    if (Array.isArray(raw.ItemsJSON)) {
+      items = raw.ItemsJSON;
+    } else if (typeof raw.ItemsJSON === "string" && raw.ItemsJSON.trim()) {
+      try {
+        const parsed = JSON.parse(raw.ItemsJSON);
+        if (Array.isArray(parsed)) items = parsed;
+      } catch (_e) {}
+    } else if (Array.isArray(raw.items)) {
+      items = raw.items;
+    }
+    const rawType = String(raw.NoteType || raw.noteType || "Credit").trim().toLowerCase();
+    const noteType = rawType === "debit" ? "Debit" : "Credit";
+    return {
+      NoteID: normId(raw.NoteID || raw.noteId || raw.id || raw.NoteNo),
+      NoteNo: String(raw.NoteNo || raw.noteNo || "").trim(),
+      NoteType: noteType,
+      NoteDate: parseDateISO(raw.NoteDate || raw.noteDate) || getTodayISO(),
+      OriginalBillID: normId(raw.OriginalBillID || raw.originalBillId),
+      OriginalBillNo: String(raw.OriginalBillNo || raw.originalBillNo || "").trim(),
+      OriginalBillDate: parseDateISO(raw.OriginalBillDate || raw.originalBillDate) || "",
+      PartyID: normId(raw.PartyID || raw.partyId),
+      PartyName: String(raw.PartyName || raw.partyName || "").trim(),
+      PartyPhone: String(raw.PartyPhone || raw.partyPhone || "").trim(),
+      PartyGSTIN: isGSTMode() ? String(raw.PartyGSTIN || raw.partyGstin || "").trim() : "",
+      PartyState: isGSTMode() ? String(raw.PartyState || raw.partyState || "").trim() : "",
+      Reason: String(raw.Reason || raw.reason || "").trim(),
+      ItemsJSON: items,
+      TotalDiscount: cleanZero(raw.TotalDiscount ?? raw.totalDiscount ?? raw.Discount ?? raw.discount ?? 0),
+      SubTotal: cleanZero(raw.SubTotal ?? raw.subTotal ?? 0),
+      Discount: cleanZero(raw.Discount ?? raw.discount ?? 0),
+      TaxableAmount: cleanZero(raw.TaxableAmount ?? raw.taxableAmount ?? 0),
+      CGST: cleanZero(raw.CGST ?? raw.cgst ?? 0),
+      SGST: cleanZero(raw.SGST ?? raw.sgst ?? 0),
+      IGST: cleanZero(raw.IGST ?? raw.igst ?? 0),
+      RoundOff: cleanZero(raw.RoundOff ?? raw.roundOff ?? 0),
+      GrandTotal: cleanZero(raw.GrandTotal ?? raw.grandTotal ?? 0),
+      Notes: String(raw.Notes || raw.notes || "").trim()
+    };
+  }
+
+  function upsertNoteInState(raw) {
+    if (!raw || typeof raw !== "object") return;
+    const n = normalizeNote(raw);
+    if (!n.NoteID && !n.NoteNo) return;
+    const idx = ws.notes.findIndex(
+      (x) => (n.NoteID && x.NoteID === n.NoteID) || (n.NoteNo && x.NoteNo === n.NoteNo)
+    );
+    if (idx >= 0) ws.notes[idx] = n;
+    else ws.notes.push(n);
+  }
+
+  function getCreditNoteTotalForBill(bill) {
+    if (!bill || typeof bill !== "object") return 0;
+    const bid = normId(bill.BillID);
+    const bno = String(bill.BillNo || "").trim().toLowerCase();
+    let total = 0;
+    ws.notes.forEach((n) => {
+      if (String(n.NoteType || "").toLowerCase() !== "credit") return;
+      const matchId = bid && n.OriginalBillID && n.OriginalBillID === bid;
+      const matchNo = !n.OriginalBillID && bno && String(n.OriginalBillNo || "").trim().toLowerCase() === bno;
+      if (matchId || matchNo) total += toNum(n.GrandTotal);
+    });
+    return round2(total);
+  }
+
   function getBillPaymentSummary(bill, excludePaymentId = null) {
     if (!bill || typeof bill !== "object") {
-      return { paidAmount: 0, balanceDue: 0, status: "Unpaid" };
+      return { paidAmount: 0, creditNoteAmount: 0, settledTotal: 0, balanceDue: 0, status: "Unpaid" };
     }
     const targetId = normId(bill.BillID);
     const targetNo = String(bill.BillNo || "").trim().toLowerCase();
     const excludeId = excludePaymentId ? normId(excludePaymentId) : "";
 
-    let totalAllocated = 0;
+    let paidFromPayments = 0;
     ws.payments.forEach((pay) => {
       if (excludeId && normId(pay.PaymentID) === excludeId) return;
       const allocs = getEffectiveAllocations(pay);
@@ -1746,28 +1875,24 @@
         const matchById = targetId && a.billId && a.billId === targetId;
         const matchByNo = !a.billId && targetNo && String(a.billNo || "").trim().toLowerCase() === targetNo;
         if (matchById || matchByNo) {
-          totalAllocated += toNum(a.amount);
+          paidFromPayments += toNum(a.amount);
         }
       });
     });
 
     const grandTotal = round2(toNum(bill.GrandTotal));
-    const paidAmount = round2(totalAllocated);
-    const balanceDue = Math.max(0, round2(grandTotal - paidAmount));
+    const paidAmount = round2(paidFromPayments);
+    const creditNoteAmount = getCreditNoteTotalForBill(bill);
+    const settledTotal = round2(paidAmount + creditNoteAmount);
+    const balanceDue = Math.max(0, round2(grandTotal - settledTotal));
     const status =
       grandTotal > 0 && balanceDue <= 0.01
         ? "Paid"
-        : paidAmount > 0.01
+        : settledTotal > 0.01
         ? "Partial"
         : "Unpaid";
 
-    return { paidAmount, balanceDue, status };
-  }
-
-  function getSeparateAdjustedForBill(bill) {
-    if (!bill) return 0;
-    const sum = getBillPaymentSummary(bill);
-    return Math.max(0, round2(sum.paidAmount - cleanZero(bill.PaidAtCreation)));
+    return { paidAmount, creditNoteAmount, settledTotal, balanceDue, status };
   }
 
   function setSyncBanner(msg, isError = false, isSuccess = false) {
@@ -1789,6 +1914,7 @@
     ws.parties = Array.isArray(cached.parties) ? cached.parties.map(normalizeParty) : [];
     ws.bills = Array.isArray(cached.bills) ? cached.bills.map(normalizeBill) : [];
     ws.payments = Array.isArray(cached.payments) ? cached.payments.map(normalizePayment) : [];
+    ws.notes = Array.isArray(cached.notes) ? cached.notes.map(normalizeNote) : [];
     ws.hasLoadedOnce = true;
     return true;
   }
@@ -1800,6 +1926,7 @@
       parties: ws.parties,
       bills: ws.bills,
       payments: ws.payments,
+      notes: ws.notes,
       savedAt: Date.now()
     });
   }
@@ -1827,6 +1954,7 @@
       ws.parties = (Array.isArray(data.parties) ? data.parties : []).map(normalizeParty);
       ws.bills = (Array.isArray(data.bills) ? data.bills : []).map(normalizeBill);
       ws.payments = (Array.isArray(data.payments) ? data.payments : []).map(normalizePayment);
+      ws.notes = (Array.isArray(data.notes) ? data.notes : Array.isArray(json.notes) ? json.notes : []).map(normalizeNote);
       ws.hasLoadedOnce = true;
 
       if (json.subscription || json.sub) {
@@ -1899,6 +2027,7 @@
     ws.parties = [];
     ws.bills = [];
     ws.payments = [];
+    ws.notes = [];
     ws.hasLoadedOnce = false;
     ws.syncError = null;
     ws.partySearch = "";
@@ -1906,7 +2035,11 @@
     ws.billSearch = "";
     ws.billDateFilter = "all";
     ws.billCustomDate = "";
+    ws.billsViewTab = "invoices";
+    ws.noteFilter = "all";
+    ws.noteSearch = "";
     ws.draft = createEmptyDraft(ws.activeMode);
+    ws.noteDraft = null;
 
     const shopName = (sub && sub.shopName) || (user && user.shopName) || "My Shop";
     const gst = isGSTMode();
@@ -1928,7 +2061,12 @@
   }
 
   function updateNavActiveState() {
-    const navTab = ws.currentTab === "ledger" ? "parties" : ws.currentTab;
+    const navTab =
+      ws.currentTab === "ledger"
+        ? "parties"
+        : ws.currentTab === "note-editor"
+        ? "bills"
+        : ws.currentTab;
     document.querySelectorAll("[data-tab]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === navTab);
     });
@@ -1958,6 +2096,8 @@
       map.set(p.PartyID, {
         opening: cleanZero(p.OpeningBalance),
         billed: 0,
+        debitNotes: 0,
+        creditNotes: 0,
         paid: 0,
         outstanding: 0
       });
@@ -1966,12 +2106,18 @@
       const rec = map.get(b.PartyID);
       if (rec) rec.billed = round2(rec.billed + toNum(b.GrandTotal));
     });
+    ws.notes.forEach((n) => {
+      const rec = map.get(n.PartyID);
+      if (!rec) return;
+      if (n.NoteType === "Debit") rec.debitNotes = round2(rec.debitNotes + toNum(n.GrandTotal));
+      else rec.creditNotes = round2(rec.creditNotes + toNum(n.GrandTotal));
+    });
     ws.payments.forEach((pay) => {
       const rec = map.get(pay.PartyID);
       if (rec) rec.paid = round2(rec.paid + toNum(pay.Amount));
     });
     map.forEach((rec) => {
-      rec.outstanding = cleanZero(rec.opening + rec.billed - rec.paid);
+      rec.outstanding = cleanZero(rec.opening + rec.billed + rec.debitNotes - rec.creditNotes - rec.paid);
     });
     return map;
   }
@@ -1982,10 +2128,19 @@
     const openingBalance = cleanZero(party.OpeningBalance);
     const partyBills = ws.bills.filter((b) => b.PartyID === party.PartyID);
     const partyPayments = ws.payments.filter((pay) => pay.PartyID === party.PartyID);
+    const partyNotes = ws.notes.filter((n) => n.PartyID === party.PartyID);
 
     const totalBilled = round2(partyBills.reduce((s, b) => s + toNum(b.GrandTotal), 0));
+    const totalDebitNotes = round2(
+      partyNotes.filter((n) => n.NoteType === "Debit").reduce((s, n) => s + toNum(n.GrandTotal), 0)
+    );
+    const totalCreditNotes = round2(
+      partyNotes.filter((n) => n.NoteType === "Credit").reduce((s, n) => s + toNum(n.GrandTotal), 0)
+    );
     const totalPaid = round2(partyPayments.reduce((s, p) => s + toNum(p.Amount), 0));
-    const outstanding = cleanZero(openingBalance + totalBilled - totalPaid);
+    const outstanding = cleanZero(
+      openingBalance + totalBilled + totalDebitNotes - totalCreditNotes - totalPaid
+    );
 
     const events = [];
     partyBills.forEach((bill, idx) => {
@@ -1995,10 +2150,29 @@
         sortOrder: 1,
         tieBreak: bill.BillNo || bill.BillID || String(idx),
         title: `Bill ${bill.BillNo || ""}`,
-        subtitle: [bill.Status, bill.Notes].filter(Boolean).join(" · "),
+        subtitle: [getBillPaymentSummary(bill).status, bill.Notes].filter(Boolean).join(" · "),
         debit: round2(bill.GrandTotal),
         credit: 0,
         raw: bill
+      });
+    });
+    partyNotes.forEach((note, idx) => {
+      const isDebit = note.NoteType === "Debit";
+      const subParts = [
+        note.OriginalBillNo ? `Against ${note.OriginalBillNo}` : "",
+        note.Reason || "",
+        note.Notes || ""
+      ].filter(Boolean);
+      events.push({
+        type: isDebit ? "debit-note" : "credit-note",
+        date: note.NoteDate || "1970-01-01",
+        sortOrder: isDebit ? 1.5 : 2.5,
+        tieBreak: note.NoteNo || note.NoteID || String(idx),
+        title: `${isDebit ? "Debit Note" : "Credit Note"} ${note.NoteNo || ""}`,
+        subtitle: subParts.join(" · "),
+        debit: isDebit ? round2(note.GrandTotal) : 0,
+        credit: isDebit ? 0 : round2(note.GrandTotal),
+        raw: note
       });
     });
     partyPayments.forEach((pay, idx) => {
@@ -2046,12 +2220,29 @@
       party,
       openingBalance,
       totalBilled,
+      totalDebitNotes,
+      totalCreditNotes,
       totalPaid,
       outstanding,
       bills: partyBills,
       payments: partyPayments,
+      notes: partyNotes,
       timeline
     };
+  }
+
+  function getNextNotePreview(noteType) {
+    const gst = isGSTMode();
+    const yr = String(new Date().getFullYear()).slice(-2);
+    const isDebit = noteType === "Debit";
+    const prefix = isDebit
+      ? String(ws.settings.DebitNotePrefix || (gst ? `DN${yr}-` : "DN-"))
+      : String(ws.settings.CreditNotePrefix || (gst ? `CN${yr}-` : "CN-"));
+    const nextNo = Math.max(
+      1,
+      Math.floor(toNum(isDebit ? ws.settings.NextDebitNoteNo : ws.settings.NextCreditNoteNo) || 1)
+    );
+    return `${prefix}${String(nextNo).padStart(3, "0")}`;
   }
 
   function getNextBillPreview() {
@@ -2096,6 +2287,9 @@
       `Bill Amount: *${fmtINR(bill.GrandTotal)}*\n`;
     if (paySum.paidAmount > 0.01) {
       msg += `Paid: ${fmtINR(paySum.paidAmount)}\n`;
+    }
+    if (paySum.creditNoteAmount > 0.01) {
+      msg += `Credit Note: -${fmtINR(paySum.creditNoteAmount)}\n`;
     }
     msg += `Balance Due: *${fmtINR(due)}*\n`;
     if (due > 0.01 && upi) {
@@ -2168,11 +2362,77 @@
     }
   }
 
+  function enrichNoteForPdf(note) {
+    const party = findPartyById(note.PartyID);
+    const items = Array.isArray(note.ItemsJSON)
+      ? note.ItemsJSON.map((it) => ({ ...it }))
+      : note.ItemsJSON;
+    return {
+      ...note,
+      PartyName: note.PartyName || (party && party.Name) || "Customer",
+      PartyPhone: note.PartyPhone || (party && party.Phone) || "",
+      PartyAddress: note.PartyAddress || (party && party.Address) || "",
+      PartyGSTIN: isGSTMode() ? note.PartyGSTIN || (party && party.GSTIN) || "" : "",
+      PartyState: isGSTMode()
+        ? note.PartyState ||
+          (party && party.State
+            ? `${party.State}${party.StateCode ? ` (${party.StateCode})` : ""}`
+            : "")
+        : "",
+      ItemsJSON: items,
+      TotalDiscount: cleanZero(note.TotalDiscount ?? note.Discount ?? 0)
+    };
+  }
+
+  async function triggerNotePdf(note) {
+    if (!note) return;
+    const enriched = enrichNoteForPdf(note);
+    setPdfOverlay(true, `Generating ${enriched.NoteType} Note PDF...`);
+    try {
+      await window.BillingPDF.downloadNotePDF(
+        enriched,
+        ws.settings,
+        ws.activeMode,
+        getPlatformConfig()
+      );
+      showToast(`PDF downloaded: ${enriched.NoteNo || "Note"}`, "success");
+    } catch (err) {
+      showToast((err && err.message) || "Failed to generate Note PDF.", "error");
+    } finally {
+      setPdfOverlay(false);
+    }
+  }
+
+  function shareNoteWhatsApp(note) {
+    const party = findPartyById(note.PartyID);
+    const shopName = ws.settings.BusinessName || (getAuthSub() || {}).shopName || "Our Shop";
+    const isDebit = note.NoteType === "Debit";
+    const impact = isDebit
+      ? "Added to your payable balance"
+      : "Credited / reduced from your payable balance";
+    let msg =
+      `Hello ${note.PartyName || (party && party.Name) || "Customer"},\n` +
+      `*${isDebit ? "Debit Note" : "Credit Note"}* issued by *${shopName}*.\n\n` +
+      `Note No: *${note.NoteNo}*\n` +
+      `Date: ${fmtDate(note.NoteDate)}\n` +
+      (note.OriginalBillNo ? `Against Bill: ${note.OriginalBillNo}\n` : "") +
+      (note.Reason ? `Reason: ${note.Reason}\n` : "") +
+      `Amount: *${fmtINR(note.GrandTotal)}*\n` +
+      `(${impact})\n`;
+    if (isDebit && ws.settings.UPI_ID) {
+      msg += `\nPay easily via UPI: ${ws.settings.UPI_ID}\n`;
+    }
+    msg += `\nThank you!`;
+    window.open(buildWhatsAppUrl((party && party.Phone) || note.PartyPhone || "", msg), "_blank", "noopener,noreferrer");
+  }
+
   async function triggerStatementPdf(ledger) {
     if (!ledger) return;
     const summary = {
       openingBalance: ledger.openingBalance,
       totalBilled: ledger.totalBilled,
+      totalDebitNotes: ledger.totalDebitNotes || 0,
+      totalCreditNotes: ledger.totalCreditNotes || 0,
       totalPaid: ledger.totalPaid,
       outstanding: ledger.outstanding
     };
@@ -2210,6 +2470,9 @@
       case "new-bill":
         renderNewBillView(container);
         break;
+      case "note-editor":
+        renderNoteEditorView(container);
+        break;
       case "parties":
         renderPartiesView(container);
         break;
@@ -2234,12 +2497,13 @@
             <div class="row-title">
               <span>${esc(bill.BillNo || "Bill")}</span>
               ${getStatusBadgeHtml(paySum.status)}
+              ${paySum.creditNoteAmount > 0.01 ? `<span class="cn-mini-badge">CN: -${esc(fmtINR(paySum.creditNoteAmount))}</span>` : ""}
             </div>
             <div class="row-sub">
               <strong>${esc(bill.PartyName || "Customer")}</strong> &bull; ${esc(fmtDate(bill.BillDate))}
               ${
                 paySum.status === "Partial"
-                  ? ` &bull; <span class="text-green">Paid ${esc(fmtINR(paySum.paidAmount))}</span> &bull; <span class="text-red">Due ${esc(fmtINR(paySum.balanceDue))}</span>`
+                  ? ` &bull; <span class="text-green">Paid ${esc(fmtINR(paySum.settledTotal))}</span> &bull; <span class="text-red">Due ${esc(fmtINR(paySum.balanceDue))}</span>`
                   : ""
               }
             </div>
@@ -2251,6 +2515,7 @@
         </div>
         <div class="row-actions">
           <button type="button" class="btn btn-outline-blue btn-sm" data-bill-edit="${esc(bill.BillID)}">Edit</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-bill-note="${esc(bill.BillID)}">CN / DN</button>
           <button type="button" class="btn btn-secondary btn-sm" data-bill-pdf="${esc(bill.BillID)}">PDF</button>
           <button type="button" class="btn btn-whatsapp-soft btn-sm" data-bill-wa="${esc(bill.BillID)}">WhatsApp</button>
           <button type="button" class="btn btn-danger-soft btn-sm" data-bill-del="${esc(bill.BillID)}">Delete</button>
@@ -2369,6 +2634,13 @@
         if (b) startEditBill(b);
       });
     });
+    root.querySelectorAll("[data-bill-note]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.billNote;
+        const b = ws.bills.find((x) => x.BillID === key || x.BillNo === key);
+        if (b) startNewNote({ partyId: b.PartyID, originalBill: b, noteType: "Credit" });
+      });
+    });
     root.querySelectorAll("[data-bill-pdf]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const key = btn.dataset.billPdf;
@@ -2415,11 +2687,19 @@
   /* ---- 1. DASHBOARD ---- */
   function renderDashboardView(container) {
     const monthPrefix = getTodayISO().slice(0, 7);
-    const monthSales = round2(
-      ws.bills
-        .filter((b) => String(b.BillDate).startsWith(monthPrefix))
-        .reduce((s, b) => s + toNum(b.GrandTotal), 0)
+    const monthBills = ws.bills.filter((b) => String(b.BillDate).startsWith(monthPrefix));
+    const monthSales = round2(monthBills.reduce((s, b) => s + toNum(b.GrandTotal), 0));
+    const monthCreditNotes = round2(
+      ws.notes
+        .filter((n) => n.NoteType === "Credit" && String(n.NoteDate).startsWith(monthPrefix))
+        .reduce((s, n) => s + toNum(n.GrandTotal), 0)
     );
+    const monthDebitNotes = round2(
+      ws.notes
+        .filter((n) => n.NoteType === "Debit" && String(n.NoteDate).startsWith(monthPrefix))
+        .reduce((s, n) => s + toNum(n.GrandTotal), 0)
+    );
+
     const outMap = getPartyOutstandingMap();
     let totalOutstanding = 0;
     let pendingPartiesCount = 0;
@@ -2432,6 +2712,10 @@
     const totalReceived = round2(ws.payments.reduce((s, p) => s + toNum(p.Amount), 0));
     const recentBills = sortBillsNewestFirst(ws.bills).slice(0, 5);
 
+    const salesSubParts = [`${monthBills.length} bills this month`];
+    if (monthCreditNotes > 0.004) salesSubParts.push(`Less Credit Notes: ${fmtINR(monthCreditNotes)}`);
+    if (monthDebitNotes > 0.004) salesSubParts.push(`+ Debit Notes: ${fmtINR(monthDebitNotes)}`);
+
     container.innerHTML = `
       <div class="page-head">
         <div>
@@ -2443,9 +2727,9 @@
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-label">This Month Sales</div>
+          <div class="kpi-label">This Month Gross Sales</div>
           <div class="kpi-value">${esc(fmtINR(monthSales))}</div>
-          <div class="kpi-sub">${ws.bills.filter((b) => String(b.BillDate).startsWith(monthPrefix)).length} bills this month</div>
+          <div class="kpi-sub">${esc(salesSubParts.join(" · "))}</div>
         </div>
         <div class="kpi-card kpi-outstanding">
           <div class="kpi-label">Total Market Outstanding</div>
@@ -2459,7 +2743,7 @@
         </div>
       </div>
 
-      <div class="quick-actions-grid">
+      <div class="quick-actions-grid cols-4">
         <button type="button" class="qa-btn qa-primary" id="qa-new-bill">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           <span>New Bill</span>
@@ -2467,6 +2751,10 @@
         <button type="button" class="qa-btn qa-green" id="qa-receive-pay">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
           <span>Receive Payment</span>
+        </button>
+        <button type="button" class="qa-btn qa-amber" id="qa-new-note">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+          <span>+ Credit / Debit Note</span>
         </button>
         <button type="button" class="qa-btn qa-red" id="qa-pending">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -2490,11 +2778,15 @@
     $("dash-new-bill-top").addEventListener("click", () => switchTab("new-bill"));
     $("qa-new-bill").addEventListener("click", () => switchTab("new-bill"));
     $("qa-receive-pay").addEventListener("click", () => openReceivePaymentModal(null));
+    $("qa-new-note").addEventListener("click", () => startNewNote());
     $("qa-pending").addEventListener("click", () => {
       ws.partyFilter = "pending";
       switchTab("parties");
     });
-    $("dash-view-all-bills").addEventListener("click", () => switchTab("bills"));
+    $("dash-view-all-bills").addEventListener("click", () => {
+      ws.billsViewTab = "invoices";
+      switchTab("bills");
+    });
     const emptyBtn = $("empty-create-bill");
     if (emptyBtn) emptyBtn.addEventListener("click", () => switchTab("new-bill"));
     bindBillCardActions(container);
@@ -2869,20 +3161,29 @@
     bindNewBillEvents(container);
   }
 
-  function getEditingBillSeparateAdjusted() {
-    if (!ws.draft || !ws.draft.editingBillId) return 0;
+  function getEditingBillOffsets() {
+    if (!ws.draft || !ws.draft.editingBillId) return { separateAdjusted: 0, cnAmount: 0 };
     const origBill = ws.bills.find(
       (b) => b.BillID === ws.draft.editingBillId || b.BillNo === ws.draft.editingBillNo
     );
-    return origBill ? getSeparateAdjustedForBill(origBill) : 0;
+    if (!origBill) return { separateAdjusted: 0, cnAmount: 0 };
+    const sum = getBillPaymentSummary(origBill);
+    return {
+      separateAdjusted: Math.max(0, round2(sum.paidAmount - cleanZero(origBill.PaidAtCreation))),
+      cnAmount: sum.creditNoteAmount
+    };
   }
 
   function renderDraftSummaryInner(calc, paidPreview) {
-    const separateAdjusted = getEditingBillSeparateAdjusted();
-    const due = Math.max(0, round2(calc.grandTotal - separateAdjusted - paidPreview));
+    const { separateAdjusted, cnAmount } = getEditingBillOffsets();
+    const due = Math.max(0, round2(calc.grandTotal - separateAdjusted - cnAmount - paidPreview));
     const sepAdjRow =
       separateAdjusted > 0.005
         ? `<div class="summary-row"><span class="text-muted">Adjusted via Payments</span><strong class="text-green">${esc(fmtINR(separateAdjusted))}</strong></div>`
+        : "";
+    const cnRow =
+      cnAmount > 0.005
+        ? `<div class="summary-row"><span class="text-muted">Credit Notes Linked</span><strong class="text-green">- ${esc(fmtINR(cnAmount))}</strong></div>`
         : "";
     if (isGSTMode()) {
       const stateInfo =
@@ -2904,6 +3205,7 @@
           }
           <div class="summary-row"><span class="text-muted">Round Off</span><span id="nb-roundoff-val">${calc.roundOff >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.roundOff)))}</span></div>
           <div class="summary-row total"><span>Grand Total</span><span id="nb-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
+          ${cnRow}
           ${sepAdjRow}
           ${paidPreview > 0 ? `<div class="summary-row"><span class="text-green">Paid at Creation</span><strong class="text-green" id="nb-paid-val">${esc(fmtINR(paidPreview))}</strong></div>` : ""}
           <div class="summary-row"><span class="text-muted">Balance Due</span><strong id="nb-due-val" class="${due > 0.01 ? "text-red" : "text-green"}">${esc(fmtINR(due))}</strong></div>
@@ -2920,6 +3222,7 @@
         </div>
         <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green" id="nb-total-disc-val">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
         <div class="summary-row total"><span>Grand Total</span><span id="nb-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
+        ${cnRow}
         ${sepAdjRow}
         ${paidPreview > 0 ? `<div class="summary-row"><span class="text-green">Paid at Creation</span><strong class="text-green" id="nb-paid-val">${esc(fmtINR(paidPreview))}</strong></div>` : ""}
         <div class="summary-row"><span class="text-muted">Balance Due</span><strong id="nb-due-val" class="${due > 0.01 ? "text-red" : "text-green"}">${esc(fmtINR(due))}</strong></div>
@@ -2941,8 +3244,8 @@
           : d.paymentType === "partial"
           ? Math.min(nextCalc.grandTotal, Math.max(0, round2(d.partialAmount)))
           : 0;
-      const sepAdj = getEditingBillSeparateAdjusted();
-      const due = Math.max(0, round2(nextCalc.grandTotal - sepAdj - nextPaid));
+      const { separateAdjusted, cnAmount } = getEditingBillOffsets();
+      const due = Math.max(0, round2(nextCalc.grandTotal - separateAdjusted - cnAmount - nextPaid));
       const tdEl = container.querySelector("#nb-total-disc-val");
       if (tdEl) tdEl.textContent = `${nextCalc.totalDiscount > 0 ? "- " : ""}${fmtINR(nextCalc.totalDiscount)}`;
       const gtEl = container.querySelector("#nb-grand-total-val");
@@ -3522,15 +3825,18 @@
           </div>
         </div>
 
-        <div class="ledger-stats-row">
+        <div class="ledger-stats-row cols-6">
           <div class="mini-stat"><span>Opening Bal.</span><strong>${esc(fmtINR(ledger.openingBalance))}</strong></div>
           <div class="mini-stat"><span>Total Billed</span><strong>${esc(fmtINR(ledger.totalBilled))}</strong></div>
-          <div class="mini-stat"><span>Total Received</span><strong class="text-green">${esc(fmtINR(ledger.totalPaid))}</strong></div>
+          <div class="mini-stat"><span>Debit Notes (+)</span><strong style="color:#B45309;">${esc(fmtINR(ledger.totalDebitNotes))}</strong></div>
+          <div class="mini-stat"><span>Credit Notes (-)</span><strong class="text-green">${esc(fmtINR(ledger.totalCreditNotes))}</strong></div>
+          <div class="mini-stat"><span>Total Paid</span><strong class="text-green">${esc(fmtINR(ledger.totalPaid))}</strong></div>
           <div class="mini-stat"><span>Net Outstanding</span><strong class="${dueClass}">${esc(fmtINR(Math.abs(ledger.outstanding)))}${ledger.outstanding < -0.004 ? " Cr" : ""}</strong></div>
         </div>
 
         <div class="row-actions" style="border-top:none;padding-top:4px;">
           <button type="button" class="btn btn-emerald btn-sm" id="lg-receive-btn">+ Receive Payment</button>
+          <button type="button" class="btn btn-outline-blue btn-sm" id="lg-new-note-btn">+ Credit / Debit Note</button>
           <button type="button" class="btn btn-primary btn-sm" id="lg-stmt-pdf">Statement PDF</button>
           <button type="button" class="btn btn-whatsapp btn-sm" id="lg-wa-rem">WhatsApp Reminder</button>
         </div>
@@ -3539,13 +3845,23 @@
       <h3 style="margin:0 0 10px;font-size:15px;font-weight:800;">Ledger Timeline</h3>
       ${
         ledger.timeline.length === 0
-          ? `<div class="empty-state"><h3>No entries yet</h3><p>Bills and payments for this party will appear chronologically here.</p></div>`
+          ? `<div class="empty-state"><h3>No entries yet</h3><p>Bills, Credit/Debit Notes, and payments for this party will appear chronologically here.</p></div>`
           : `<div class="list-stack">
               ${ledger.timeline
                 .map((item) => {
-                  const cls = item.type === "bill" ? "tl-bill" : item.type === "payment" ? "tl-payment" : "tl-opening";
+                  const cls =
+                    item.type === "bill"
+                      ? "tl-bill"
+                      : item.type === "payment"
+                      ? "tl-payment"
+                      : item.type === "credit-note"
+                      ? "tl-cn"
+                      : item.type === "debit-note"
+                      ? "tl-dn"
+                      : "tl-opening";
                   let extraHtml = "";
                   let actionsHtml = "";
+                  let badgeHtml = "";
 
                   if (item.type === "payment") {
                     const pay = item.raw;
@@ -3573,9 +3889,10 @@
                     extraHtml = `
                       <div style="margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;">
                         ${getStatusBadgeHtml(paySum.status)}
+                        ${paySum.creditNoteAmount > 0.01 ? `<span class="cn-mini-badge">CN: -${esc(fmtINR(paySum.creditNoteAmount))}</span>` : ""}
                         ${
                           paySum.status === "Partial"
-                            ? `<span class="text-green">Paid ${esc(fmtINR(paySum.paidAmount))}</span> · <span class="text-red">Due ${esc(fmtINR(paySum.balanceDue))}</span>`
+                            ? `<span class="text-green">Paid ${esc(fmtINR(paySum.settledTotal))}</span> · <span class="text-red">Due ${esc(fmtINR(paySum.balanceDue))}</span>`
                             : ""
                         }
                       </div>
@@ -3583,7 +3900,20 @@
                     actionsHtml = `
                       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;">
                         <button type="button" class="btn btn-outline-blue btn-xs" data-edit-bill="${esc(bill.BillID)}">Edit</button>
+                        <button type="button" class="btn btn-secondary btn-xs" data-note-bill="${esc(bill.BillID)}">CN / DN</button>
                         <button type="button" class="btn btn-secondary btn-xs" data-pdf-bill="${esc(bill.BillID)}">Bill PDF</button>
+                      </div>
+                    `;
+                  } else if (item.type === "credit-note" || item.type === "debit-note") {
+                    const note = item.raw;
+                    const isDebit = note.NoteType === "Debit";
+                    badgeHtml = `<span class="badge ${isDebit ? "badge-dn" : "badge-cn"}" style="margin-left:6px;font-size:10.5px;">${isDebit ? "DN" : "CN"}</span>`;
+                    actionsHtml = `
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;">
+                        <button type="button" class="btn btn-secondary btn-xs" data-pdf-note="${esc(note.NoteID)}">PDF</button>
+                        <button type="button" class="btn btn-whatsapp-soft btn-xs" data-wa-note="${esc(note.NoteID)}">WhatsApp</button>
+                        <button type="button" class="btn btn-outline-blue btn-xs" data-edit-note="${esc(note.NoteID)}">Edit</button>
+                        <button type="button" class="btn btn-danger-soft btn-xs" data-del-note="${esc(note.NoteID)}">Delete</button>
                       </div>
                     `;
                   }
@@ -3591,7 +3921,7 @@
                   return `
                     <div class="timeline-item ${cls}">
                       <div style="min-width:0;flex:1;">
-                        <strong style="font-size:14.5px;">${esc(item.title)}</strong>
+                        <strong style="font-size:14.5px;">${esc(item.title)}</strong>${badgeHtml}
                         <div class="row-sub">
                           ${item.date ? esc(fmtDate(item.date)) : "Opening"}
                           ${item.subtitle ? ` · ${esc(item.subtitle)}` : ""}
@@ -3614,8 +3944,41 @@
     $("lg-back").addEventListener("click", () => switchTab("parties"));
     $("lg-edit-party").addEventListener("click", () => openPartyFormModal(p, () => renderActiveView()));
     $("lg-receive-btn").addEventListener("click", () => openReceivePaymentModal(p, () => renderActiveView()));
+    $("lg-new-note-btn").addEventListener("click", () => startNewNote({ partyId: p.PartyID, noteType: "Credit" }));
     $("lg-stmt-pdf").addEventListener("click", () => triggerStatementPdf(ledger));
     $("lg-wa-rem").addEventListener("click", () => sharePartyReminderWhatsApp(p, ledger.outstanding));
+
+    container.querySelectorAll("[data-note-bill]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.noteBill;
+        const b = ledger.bills.find((x) => x.BillID === key || x.BillNo === key);
+        if (b) startNewNote({ partyId: p.PartyID, originalBill: b, noteType: "Credit" });
+      });
+    });
+    container.querySelectorAll("[data-pdf-note]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const n = ledger.notes.find((x) => x.NoteID === btn.dataset.pdfNote);
+        if (n) triggerNotePdf(n);
+      });
+    });
+    container.querySelectorAll("[data-wa-note]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const n = ledger.notes.find((x) => x.NoteID === btn.dataset.waNote);
+        if (n) shareNoteWhatsApp(n);
+      });
+    });
+    container.querySelectorAll("[data-edit-note]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const n = ledger.notes.find((x) => x.NoteID === btn.dataset.editNote);
+        if (n) startEditNote(n);
+      });
+    });
+    container.querySelectorAll("[data-del-note]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const n = ledger.notes.find((x) => x.NoteID === btn.dataset.delNote);
+        if (n) confirmAndDeleteNote(n);
+      });
+    });
 
     container.querySelectorAll("[data-adjust-pay]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -3688,8 +4051,178 @@
     });
   }
 
-  /* ---- 5. BILLS HISTORY ---- */
+  /* ---- 5. BILLS & CREDIT/DEBIT NOTES HISTORY ---- */
+  async function confirmAndDeleteNote(note) {
+    if (!note) return;
+    const ok = await confirmDialog({
+      title: `Delete ${note.NoteType} Note?`,
+      message: `Permanently delete ${note.NoteType} Note ${note.NoteNo} (${fmtINR(note.GrandTotal)}) for ${note.PartyName}?`,
+      confirmLabel: "Delete Note",
+      danger: true
+    });
+    if (!ok) return;
+    try {
+      const delRes = await wsPost("deleteNote", { NoteID: note.NoteID, NoteNo: note.NoteNo });
+      ws.notes = ws.notes.filter((x) => x.NoteID !== note.NoteID && x.NoteNo !== note.NoteNo);
+      const updBills = (delRes && delRes.updatedBills) || (delRes && delRes.data && delRes.data.updatedBills);
+      if (Array.isArray(updBills)) updBills.forEach(upsertBillInState);
+      persistWorkspaceCache();
+      showToast(`${note.NoteType} Note ${note.NoteNo} deleted.`, "success");
+      renderActiveView();
+      await syncData({ silent: true });
+    } catch (err) {
+      if (err && err.isAuthLock) return;
+      showToast((err && err.message) || "Failed to delete note.", "error");
+    }
+  }
+
+  function renderNoteRowCard(note) {
+    const isDebit = note.NoteType === "Debit";
+    return `
+      <div class="bill-row-card" style="border-left:4px solid ${isDebit ? "#D97706" : "#059669"};">
+        <div class="row-main">
+          <div>
+            <div class="row-title">
+              <span>${esc(note.NoteNo || "Note")}</span>
+              <span class="badge ${isDebit ? "badge-dn" : "badge-cn"}">${isDebit ? "Debit Note (+)" : "Credit Note (-)"}</span>
+            </div>
+            <div class="row-sub">
+              <strong>${esc(note.PartyName || "Customer")}</strong> &bull; ${esc(fmtDate(note.NoteDate))}
+              ${note.OriginalBillNo ? ` &bull; Against: <strong>${esc(note.OriginalBillNo)}</strong>` : ""}
+              ${note.Reason ? ` &bull; ${esc(note.Reason)}` : ""}
+            </div>
+          </div>
+          <div class="row-amount">
+            <strong class="${isDebit ? "text-red" : "text-green"}">${isDebit ? "+" : "-"} ${esc(fmtINR(note.GrandTotal))}</strong>
+            <small>${isDebit ? "Adds Udhaar" : "Reduces Udhaar"}</small>
+          </div>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-outline-blue btn-sm" data-note-edit="${esc(note.NoteID)}">Edit</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-note-pdf="${esc(note.NoteID)}">PDF</button>
+          <button type="button" class="btn btn-whatsapp-soft btn-sm" data-note-wa="${esc(note.NoteID)}">WhatsApp</button>
+          <button type="button" class="btn btn-danger-soft btn-sm" data-note-del="${esc(note.NoteID)}">Delete</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderBillsView(container) {
+    const isNotesTab = ws.billsViewTab === "notes";
+    const segHeader = `
+      <div class="bills-seg-bar" role="tablist">
+        <button type="button" class="bills-seg-btn ${!isNotesTab ? "active" : ""}" data-bv-tab="invoices">
+          Invoices (${ws.bills.length})
+        </button>
+        <button type="button" class="bills-seg-btn ${isNotesTab ? "active" : ""}" data-bv-tab="notes">
+          Credit / Debit Notes (${ws.notes.length})
+        </button>
+      </div>
+    `;
+
+    if (isNotesTab) {
+      const q = ws.noteSearch.trim().toLowerCase();
+      const filteredNotes = [...ws.notes]
+        .sort((a, b) => {
+          const d = String(b.NoteDate).localeCompare(String(a.NoteDate));
+          if (d !== 0) return d;
+          return String(b.NoteNo || "").localeCompare(String(a.NoteNo || ""));
+        })
+        .filter((n) => {
+          if (ws.noteFilter !== "all" && n.NoteType !== ws.noteFilter) return false;
+          if (!q) return true;
+          return (
+            n.NoteNo.toLowerCase().includes(q) ||
+            n.PartyName.toLowerCase().includes(q) ||
+            n.OriginalBillNo.toLowerCase().includes(q) ||
+            n.Reason.toLowerCase().includes(q)
+          );
+        });
+      const cnSum = round2(filteredNotes.filter((n) => n.NoteType === "Credit").reduce((s, n) => s + toNum(n.GrandTotal), 0));
+      const dnSum = round2(filteredNotes.filter((n) => n.NoteType === "Debit").reduce((s, n) => s + toNum(n.GrandTotal), 0));
+
+      container.innerHTML = `
+        ${segHeader}
+        <div class="page-head">
+          <div>
+            <h2>Credit / Debit Notes</h2>
+            <small>CN: <strong class="text-green">${esc(fmtINR(cnSum))}</strong> · DN: <strong style="color:#B45309;">${esc(fmtINR(dnSum))}</strong></small>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="nt-new-btn">+ Credit / Debit Note</button>
+        </div>
+
+        <div class="toolbar">
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="nt-search" type="search" class="input" placeholder="Search Note No, Party, Bill No, Reason..." value="${esc(ws.noteSearch)}" />
+          </div>
+          <div class="filter-pills">
+            <button type="button" class="pill-btn ${ws.noteFilter === "all" ? "active" : ""}" data-nfilter="all">All</button>
+            <button type="button" class="pill-btn ${ws.noteFilter === "Credit" ? "active" : ""}" data-nfilter="Credit">Credit Note</button>
+            <button type="button" class="pill-btn ${ws.noteFilter === "Debit" ? "active" : ""}" data-nfilter="Debit">Debit Note</button>
+          </div>
+        </div>
+
+        ${
+          filteredNotes.length === 0
+            ? `<div class="empty-state"><h3>No notes found</h3><p>${ws.notes.length === 0 ? "Create a Credit Note (sales return/discount) or Debit Note (extra charge) anytime." : "Try clearing your search or filter."}</p><button type="button" class="btn btn-primary" id="nt-empty-add">+ Credit / Debit Note</button></div>`
+            : `<div class="list-stack">${filteredNotes.map(renderNoteRowCard).join("")}</div>`
+        }
+      `;
+
+      container.querySelectorAll("[data-bv-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          ws.billsViewTab = btn.dataset.bvTab;
+          renderBillsView(container);
+        });
+      });
+      $("nt-new-btn").addEventListener("click", () => startNewNote());
+      const emptyAdd = $("nt-empty-add");
+      if (emptyAdd) emptyAdd.addEventListener("click", () => startNewNote());
+      const nInp = $("nt-search");
+      nInp.addEventListener("input", (e) => {
+        ws.noteSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderBillsView(container);
+        const next = $("nt-search");
+        if (next) {
+          next.focus();
+          if (typeof pos === "number") next.setSelectionRange(pos, pos);
+        }
+      });
+      container.querySelectorAll("[data-nfilter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          ws.noteFilter = btn.dataset.nfilter;
+          renderBillsView(container);
+        });
+      });
+      container.querySelectorAll("[data-note-edit]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const n = ws.notes.find((x) => x.NoteID === btn.dataset.noteEdit);
+          if (n) startEditNote(n);
+        });
+      });
+      container.querySelectorAll("[data-note-pdf]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const n = ws.notes.find((x) => x.NoteID === btn.dataset.notePdf);
+          if (n) triggerNotePdf(n);
+        });
+      });
+      container.querySelectorAll("[data-note-wa]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const n = ws.notes.find((x) => x.NoteID === btn.dataset.noteWa);
+          if (n) shareNoteWhatsApp(n);
+        });
+      });
+      container.querySelectorAll("[data-note-del]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const n = ws.notes.find((x) => x.NoteID === btn.dataset.noteDel);
+          if (n) confirmAndDeleteNote(n);
+        });
+      });
+      return;
+    }
+
     const today = getTodayISO();
     const monthPrefix = today.slice(0, 7);
     const q = ws.billSearch.trim().toLowerCase();
@@ -3710,12 +4243,16 @@
     const filteredTotal = round2(filtered.reduce((s, b) => s + toNum(b.GrandTotal), 0));
 
     container.innerHTML = `
+      ${segHeader}
       <div class="page-head">
         <div>
           <h2>Bills History</h2>
           <small>${filtered.length} ${filtered.length === 1 ? "bill" : "bills"} · Total: <strong>${esc(fmtINR(filteredTotal))}</strong></small>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" id="bl-new-btn">+ New Bill</button>
+        <div style="display:flex;gap:7px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-outline-blue btn-sm" id="bl-new-note-btn">+ Credit / Debit Note</button>
+          <button type="button" class="btn btn-primary btn-sm" id="bl-new-btn">+ New Bill</button>
+        </div>
       </div>
 
       <div class="toolbar">
@@ -3739,6 +4276,13 @@
       }
     `;
 
+    container.querySelectorAll("[data-bv-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ws.billsViewTab = btn.dataset.bvTab;
+        renderBillsView(container);
+      });
+    });
+    $("bl-new-note-btn").addEventListener("click", () => startNewNote());
     $("bl-new-btn").addEventListener("click", () => switchTab("new-bill"));
     const sInp = $("bl-search");
     sInp.addEventListener("input", (e) => {
@@ -3769,6 +4313,734 @@
     }
 
     bindBillCardActions(container);
+  }
+
+  /* ---- 6. CREATE / EDIT CREDIT NOTE & DEBIT NOTE ---- */
+  function createEmptyNoteDraft(mode, noteType = "Credit") {
+    return {
+      editingNoteId: null,
+      editingNoteNo: "",
+      noteType: noteType === "Debit" ? "Debit" : "Credit",
+      partyId: "",
+      partyQuery: "",
+      noteDate: getTodayISO(),
+      originalBillId: "",
+      originalBillNo: "",
+      originalBillDate: "",
+      reason: noteType === "Debit" ? "Rate Difference" : "Sales Return",
+      customReason: "",
+      items: [createEmptyItem(mode)],
+      discount: "",
+      notes: ""
+    };
+  }
+
+  function startNewNote({ partyId = "", originalBill = null, noteType = "Credit" } = {}) {
+    const nd = createEmptyNoteDraft(ws.activeMode, noteType);
+    if (partyId) {
+      const p = findPartyById(partyId);
+      if (p) {
+        nd.partyId = p.PartyID;
+        nd.partyQuery = p.Name;
+      }
+    }
+    if (originalBill) {
+      nd.partyId = originalBill.PartyID || nd.partyId;
+      nd.partyQuery = originalBill.PartyName || nd.partyQuery;
+      nd.originalBillId = originalBill.BillID || "";
+      nd.originalBillNo = originalBill.BillNo || "";
+      nd.originalBillDate = parseDateISO(originalBill.BillDate) || "";
+    }
+    ws.noteDraft = nd;
+    switchTab("note-editor");
+  }
+
+  function startEditNote(note) {
+    if (!note) return;
+    const gst = isGSTMode();
+    const isCustomReason = note.Reason && !NOTE_REASONS.includes(note.Reason);
+    let rawItems = [];
+    if (Array.isArray(note.ItemsJSON)) rawItems = note.ItemsJSON;
+    else if (typeof note.ItemsJSON === "string" && note.ItemsJSON.trim()) {
+      try {
+        const parsed = JSON.parse(note.ItemsJSON);
+        if (Array.isArray(parsed)) rawItems = parsed;
+      } catch (_e) {}
+    }
+    const items =
+      rawItems.length > 0
+        ? rawItems.map((it) => {
+            const hasType = it.discountType === "%" || it.discountType === "Rs";
+            const dVal =
+              it.discountValue !== undefined && it.discountValue !== null && it.discountValue !== ""
+                ? String(it.discountValue)
+                : toNum(it.discount) > 0
+                ? String(it.discount)
+                : "";
+            const dType = hasType ? it.discountType : toNum(it.discount) > 0 ? "Rs" : "%";
+            return gst
+              ? {
+                  id: uid(),
+                  name: String(it.name || ""),
+                  hsn: String(it.hsn || ""),
+                  qty: String(it.qty ?? "1"),
+                  unit: String(it.unit || "NOS").toUpperCase(),
+                  rate: String(it.rate ?? ""),
+                  discountValue: dVal,
+                  discountType: dType,
+                  gstRate: String(it.gstRate ?? "5")
+                }
+              : {
+                  id: uid(),
+                  name: String(it.name || ""),
+                  qty: String(it.qty ?? "1"),
+                  unit: String(it.unit || "NOS").toUpperCase(),
+                  rate: String(it.rate ?? ""),
+                  discountValue: dVal,
+                  discountType: dType
+                };
+          })
+        : [createEmptyItem(ws.activeMode)];
+
+    ws.noteDraft = {
+      editingNoteId: note.NoteID || "",
+      editingNoteNo: note.NoteNo || "",
+      noteType: note.NoteType === "Debit" ? "Debit" : "Credit",
+      partyId: note.PartyID || "",
+      partyQuery: note.PartyName || "",
+      noteDate: parseDateISO(note.NoteDate) || getTodayISO(),
+      originalBillId: note.OriginalBillID || "",
+      originalBillNo: note.OriginalBillNo || "",
+      originalBillDate: parseDateISO(note.OriginalBillDate) || "",
+      reason: isCustomReason ? "Other" : note.Reason || (note.NoteType === "Debit" ? "Rate Difference" : "Sales Return"),
+      customReason: isCustomReason ? note.Reason : "",
+      items,
+      discount: !gst && toNum(note.Discount) > 0 ? String(note.Discount) : "",
+      notes: String(note.Notes || "")
+    };
+    switchTab("note-editor");
+  }
+
+  function calculateNoteDraft() {
+    const d = ws.noteDraft;
+    const gst = isGSTMode();
+    const party = findPartyById(d.partyId);
+    const bizStateCode = resolveStateCode(ws.settings.StateCode, ws.settings.State);
+    const partyStateCode = party ? resolveStateCode(party.StateCode, party.State) : "";
+    const isInterState = Boolean(gst && bizStateCode && partyStateCode && bizStateCode !== partyStateCode);
+
+    let subTotal = 0;
+    let itemsDiscountTotal = 0;
+    let taxableAmount = 0;
+    let totalTax = 0;
+
+    const itemsCalc = d.items.map((it) => {
+      const qty = Math.max(0, toNum(it.qty));
+      const rate = Math.max(0, toNum(it.rate));
+      const unit = String(it.unit || "NOS").trim().toUpperCase() || "NOS";
+      const gross = round2(qty * rate);
+      const discountType = it.discountType === "Rs" ? "Rs" : "%";
+      const rawDiscVal = Math.max(0, toNum(it.discountValue !== undefined ? it.discountValue : it.discount));
+      const discount =
+        discountType === "%"
+          ? Math.min(gross, round2((gross * rawDiscVal) / 100))
+          : Math.min(gross, round2(rawDiscVal));
+      const lineNet = Math.max(0, round2(gross - discount));
+      itemsDiscountTotal = round2(itemsDiscountTotal + discount);
+
+      if (gst) {
+        const gRate = Math.max(0, toNum(it.gstRate));
+        const taxAmt = round2((lineNet * gRate) / 100);
+        const total = round2(lineNet + taxAmt);
+        taxableAmount = round2(taxableAmount + lineNet);
+        totalTax = round2(totalTax + taxAmt);
+        return { ...it, qty, unit, rate, discountValue: rawDiscVal, discountType, discount, taxable: lineNet, gstRate: gRate, taxAmount: taxAmt, total };
+      }
+      subTotal = round2(subTotal + lineNet);
+      return { ...it, qty, unit, rate, discountValue: rawDiscVal, discountType, discount, total: lineNet };
+    });
+
+    if (gst) {
+      const cgst = isInterState ? 0 : round2(totalTax / 2);
+      const sgst = isInterState ? 0 : round2(totalTax - cgst);
+      const igst = isInterState ? totalTax : 0;
+      const exact = round2(taxableAmount + cgst + sgst + igst);
+      const rounded = Math.round(exact);
+      return {
+        party,
+        bizStateCode,
+        partyStateCode,
+        isInterState,
+        itemsCalc,
+        totalDiscount: itemsDiscountTotal,
+        taxableAmount,
+        cgst,
+        sgst,
+        igst,
+        roundOff: round2(rounded - exact),
+        grandTotal: rounded
+      };
+    }
+
+    const billDisc = Math.min(subTotal, Math.max(0, round2(d.discount)));
+    return {
+      party,
+      itemsCalc,
+      subTotal,
+      discount: billDisc,
+      totalDiscount: round2(itemsDiscountTotal + billDisc),
+      grandTotal: Math.max(0, round2(subTotal - billDisc))
+    };
+  }
+
+  function renderNoteEditorView(container) {
+    if (!ws.noteDraft) ws.noteDraft = createEmptyNoteDraft(ws.activeMode, "Credit");
+    const d = ws.noteDraft;
+    const gst = isGSTMode();
+    const isEditing = Boolean(d.editingNoteId);
+    const isDebit = d.noteType === "Debit";
+    const calc = calculateNoteDraft();
+    const noteNoDisplay = isEditing ? d.editingNoteNo || d.editingNoteId : getNextNotePreview(d.noteType);
+    const partyBills = d.partyId
+      ? sortBillsNewestFirst(ws.bills.filter((b) => b.PartyID === d.partyId))
+      : [];
+    const unitListHtml = `<datalist id="unit-presets">${UNIT_PRESETS.map((u) => `<option value="${u}"></option>`).join("")}</datalist>`;
+
+    const itemsHtml = d.items
+      .map((it, idx) => {
+        const lc = calc.itemsCalc[idx];
+        const discType = it.discountType === "Rs" ? "Rs" : "%";
+        const discHint = discType === "%" && lc.discount > 0 ? `= ${fmtINR(lc.discount)} off` : "";
+        return `
+          <div class="item-editor-card" data-nt-item-idx="${idx}">
+            <div class="item-editor-head">
+              <span>Item #${idx + 1}</span>
+              ${d.items.length > 1 ? `<button type="button" class="btn btn-danger-soft btn-sm" data-nt-rem="${idx}">Remove</button>` : ""}
+            </div>
+            <div class="form-field">
+              <input type="text" class="input" data-nt-field="name" data-idx="${idx}" placeholder="Item / Service Name *" value="${esc(it.name)}" />
+            </div>
+            ${
+              gst
+                ? `
+              <div class="item-nums-grid-gst">
+                <div class="form-field"><label>HSN/SAC</label><input type="text" class="input" data-nt-field="hsn" data-idx="${idx}" value="${esc(it.hsn || "")}" /></div>
+                <div class="form-field"><label>Qty</label><input type="number" step="any" min="0" class="input" data-nt-field="qty" data-idx="${idx}" value="${esc(it.qty)}" /></div>
+                <div class="form-field"><label>Unit</label><input type="text" list="unit-presets" class="input" data-nt-field="unit" data-idx="${idx}" value="${esc(it.unit || "NOS")}" style="text-transform:uppercase;" /></div>
+                <div class="form-field"><label>Rate (₹)</label><input type="number" step="any" min="0" class="input" data-nt-field="rate" data-idx="${idx}" value="${esc(it.rate)}" /></div>
+                <div class="form-field">
+                  <label>Discount</label>
+                  <div class="disc-combo">
+                    <input type="number" step="any" min="0" data-nt-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
+                    <select data-nt-field="discountType" data-idx="${idx}"><option value="%" ${discType === "%" ? "selected" : ""}>%</option><option value="Rs" ${discType === "Rs" ? "selected" : ""}>₹</option></select>
+                  </div>
+                  <span class="disc-hint" data-nt-disc-hint="${idx}">${esc(discHint)}</span>
+                </div>
+                <div class="form-field">
+                  <label>GST %</label>
+                  <select class="select" data-nt-field="gstRate" data-idx="${idx}">${GST_RATES.map((r) => `<option value="${r}" ${Number(it.gstRate) === r ? "selected" : ""}>${r}%</option>`).join("")}</select>
+                </div>
+              </div>
+              <div class="item-line-preview"><span>Taxable: ${esc(fmtINR(lc.taxable))}</span><span>Tax: ${esc(fmtINR(lc.taxAmount))}</span><strong>Total: ${esc(fmtINR(lc.total))}</strong></div>
+            `
+                : `
+              <div class="item-nums-grid-nongst">
+                <div class="form-field"><label>Qty</label><input type="number" step="any" min="0" class="input" data-nt-field="qty" data-idx="${idx}" value="${esc(it.qty)}" /></div>
+                <div class="form-field"><label>Unit</label><input type="text" list="unit-presets" class="input" data-nt-field="unit" data-idx="${idx}" value="${esc(it.unit || "NOS")}" style="text-transform:uppercase;" /></div>
+                <div class="form-field"><label>Rate (₹)</label><input type="number" step="any" min="0" class="input" data-nt-field="rate" data-idx="${idx}" value="${esc(it.rate)}" /></div>
+                <div class="form-field">
+                  <label>Discount</label>
+                  <div class="disc-combo">
+                    <input type="number" step="any" min="0" data-nt-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
+                    <select data-nt-field="discountType" data-idx="${idx}"><option value="%" ${discType === "%" ? "selected" : ""}>%</option><option value="Rs" ${discType === "Rs" ? "selected" : ""}>₹</option></select>
+                  </div>
+                  <span class="disc-hint" data-nt-disc-hint="${idx}">${esc(discHint)}</span>
+                </div>
+              </div>
+              <div class="item-line-preview"><span>${lc.discount > 0 ? `After Disc (-${esc(fmtINR(lc.discount))})` : "Line Amount"}</span><strong>${esc(fmtINR(lc.total))}</strong></div>
+            `
+            }
+          </div>
+        `;
+      })
+      .join("");
+
+    const impactPartyName = (calc.party && calc.party.Name) || "Party";
+    const summaryHtml = () => {
+      const impactPill = `<div class="note-impact-pill ${isDebit ? "debit" : "credit"}" id="nt-impact-pill">${isDebit ? "Increases" : "Reduces"} ${esc(impactPartyName)} Outstanding by ${esc(fmtINR(calc.grandTotal))}</div>`;
+      if (gst) {
+        return `
+          ${impactPill}
+          <div class="summary-rows">
+            <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
+            <div class="summary-row"><span class="text-muted">Taxable Amount</span><strong>${esc(fmtINR(calc.taxableAmount))}</strong></div>
+            ${
+              calc.isInterState
+                ? `<div class="summary-row"><span class="text-muted">IGST</span><span>${esc(fmtINR(calc.igst))}</span></div>`
+                : `<div class="summary-row"><span class="text-muted">CGST</span><span>${esc(fmtINR(calc.cgst))}</span></div>
+                   <div class="summary-row"><span class="text-muted">SGST</span><span>${esc(fmtINR(calc.sgst))}</span></div>`
+            }
+            <div class="summary-row"><span class="text-muted">Round Off</span><span>${calc.roundOff >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.roundOff)))}</span></div>
+            <div class="summary-row total"><span>Grand Total</span><span id="nt-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
+          </div>
+        `;
+      }
+      return `
+        ${impactPill}
+        <div class="summary-rows">
+          <div class="summary-row"><span class="text-muted">Sub Total</span><strong>${esc(fmtINR(calc.subTotal))}</strong></div>
+          <div class="summary-row">
+            <label for="nt-bill-disc" class="text-muted" style="font-size:13.5px;">Extra Discount (₹)</label>
+            <input id="nt-bill-disc" type="number" step="any" min="0" class="input" style="width:120px;min-height:36px;padding:5px 9px;text-align:right;" value="${esc(d.discount)}" placeholder="0" />
+          </div>
+          <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
+          <div class="summary-row total"><span>Grand Total</span><span id="nt-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
+        </div>
+      `;
+    };
+
+    container.innerHTML = `
+      ${unitListHtml}
+      <div style="margin-bottom:10px;">
+        <button type="button" class="btn btn-secondary btn-sm" id="nt-back-btn">&larr; Back to Notes</button>
+      </div>
+      ${isEditing ? `<div class="edit-bill-banner"><span>Editing ${esc(d.noteType)} Note: <strong>${esc(noteNoDisplay)}</strong> (Type locked)</span><button type="button" class="btn btn-sm" id="nt-cancel-edit">Cancel</button></div>` : ""}
+      <div class="page-head">
+        <div>
+          <h2>${isEditing ? `Edit ${d.noteType} Note` : `New ${d.noteType} Note`}</h2>
+          <small>${isEditing ? "Note No" : "Next Note No Preview"}: <strong>${esc(noteNoDisplay)}</strong></small>
+        </div>
+      </div>
+
+      <div class="note-type-switch">
+        <button type="button" class="note-type-card credit ${!isDebit ? "active" : ""}" data-nt-type="Credit" ${isEditing ? "disabled" : ""}>
+          <strong>Credit Note (-)</strong>
+          <small>Sales Return / Discount — Reduces Udhaar</small>
+        </button>
+        <button type="button" class="note-type-card debit ${isDebit ? "active" : ""}" data-nt-type="Debit" ${isEditing ? "disabled" : ""}>
+          <strong>Debit Note (+)</strong>
+          <small>Extra Charge / Rate Diff — Increases Udhaar</small>
+        </button>
+      </div>
+
+      <div class="nb-grid">
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div class="card">
+            <div class="form-grid">
+              <div class="form-field party-combo">
+                <label>Select Party *</label>
+                <div class="party-combo-row">
+                  <input id="nt-party-search" type="text" class="input" placeholder="Search party name or phone..." value="${esc(d.partyQuery)}" autocomplete="off" />
+                </div>
+                <div id="nt-party-dropdown" class="party-dropdown hidden"></div>
+                ${
+                  calc.party
+                    ? `<div class="selected-party-chip">
+                        <div><strong>${esc(calc.party.Name)}</strong><div class="text-muted" style="font-size:12px;">${esc(calc.party.Phone || "No phone")}${gst && calc.party.GSTIN ? ` · GSTIN: ${esc(calc.party.GSTIN)}` : ""}</div></div>
+                        <button type="button" class="btn btn-ghost btn-sm" id="nt-clear-party">Change</button>
+                      </div>`
+                    : ""
+                }
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="nt-date">Note Date</label>
+                  <input id="nt-date" type="date" class="input" value="${esc(d.noteDate)}" />
+                </div>
+                <div class="form-field">
+                  <label>${isEditing ? "Note No (Locked)" : "Note No (Auto)"}</label>
+                  <input type="text" class="input" value="${esc(noteNoDisplay)}" readonly style="background:#F8FAFC;font-weight:700;" />
+                </div>
+              </div>
+
+              <div class="form-field">
+                <label for="nt-orig-bill">Against Original Bill <span class="label-hint">(optional)</span></label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <select id="nt-orig-bill" class="select" style="flex:1;min-width:190px;">
+                    <option value="">None / General Note</option>
+                    ${partyBills
+                      .map(
+                        (b) => `<option value="${esc(b.BillID)}" ${d.originalBillId === b.BillID ? "selected" : ""}>${esc(b.BillNo)} · ${esc(fmtDate(b.BillDate))} · ${esc(fmtINR(b.GrandTotal))}</option>`
+                      )
+                      .join("")}
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-sm" id="nt-copy-items-btn" ${d.originalBillId ? "" : "disabled"}>Copy Items from Bill</button>
+                </div>
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="nt-reason">Reason</label>
+                  <select id="nt-reason" class="select">
+                    ${NOTE_REASONS.map((r) => `<option value="${esc(r)}" ${d.reason === r ? "selected" : ""}>${esc(r)}</option>`).join("")}
+                  </select>
+                </div>
+                ${
+                  d.reason === "Other"
+                    ? `<div class="form-field">
+                        <label for="nt-custom-reason">Specify Reason *</label>
+                        <input id="nt-custom-reason" type="text" class="input" value="${esc(d.customReason)}" placeholder="Enter reason..." />
+                      </div>`
+                    : `<div></div>`
+                }
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Items</h3>
+              <button type="button" class="btn btn-secondary btn-sm" id="nt-add-item">+ Add Item</button>
+            </div>
+            <div class="items-stack">${itemsHtml}</div>
+          </div>
+
+          <div class="card">
+            <div class="form-field">
+              <label for="nt-notes">Remarks / Notes <span class="label-hint">(optional)</span></label>
+              <textarea id="nt-notes" class="textarea" placeholder="Return challan details or remarks...">${esc(d.notes)}</textarea>
+            </div>
+          </div>
+        </div>
+
+        <div class="nb-summary-sticky card">
+          <div class="card-head"><h3>${esc(d.noteType)} Note Summary</h3></div>
+          <div id="nt-summary-body">${summaryHtml()}</div>
+          <button type="button" class="btn ${isDebit ? "btn-primary" : "btn-emerald"} btn-block btn-lg" id="nt-save-btn" style="margin-top:16px;">
+            ${isEditing ? `Update ${d.noteType} Note` : `Save ${d.noteType} Note`} (${esc(fmtINR(calc.grandTotal))})
+          </button>
+        </div>
+      </div>
+    `;
+
+    bindNoteEditorEvents(container);
+  }
+
+  function refreshNoteTotalsOnly(container) {
+    const d = ws.noteDraft;
+    const calc = calculateNoteDraft();
+    const isDebit = d.noteType === "Debit";
+    container.querySelectorAll("[data-nt-item-idx]").forEach((card) => {
+      const idx = Number(card.dataset.ntItemIdx);
+      const lc = calc.itemsCalc[idx];
+      if (!lc) return;
+      const hint = card.querySelector(`[data-nt-disc-hint="${idx}"]`);
+      if (hint) hint.textContent = lc.discountType === "%" && lc.discount > 0 ? `= ${fmtINR(lc.discount)} off` : "";
+      const prev = card.querySelector(".item-line-preview");
+      if (prev) {
+        prev.innerHTML = isGSTMode()
+          ? `<span>Taxable: ${esc(fmtINR(lc.taxable))}</span><span>Tax: ${esc(fmtINR(lc.taxAmount))}</span><strong>Total: ${esc(fmtINR(lc.total))}</strong>`
+          : `<span>${lc.discount > 0 ? `After Disc (-${esc(fmtINR(lc.discount))})` : "Line Amount"}</span><strong>${esc(fmtINR(lc.total))}</strong>`;
+      }
+    });
+    const activeId = document.activeElement ? document.activeElement.id : "";
+    if (activeId !== "nt-bill-disc") {
+      const sb = container.querySelector("#nt-summary-body");
+      const impactParty = (calc.party && calc.party.Name) || "Party";
+      if (sb) {
+        const pill = `<div class="note-impact-pill ${isDebit ? "debit" : "credit"}" id="nt-impact-pill">${isDebit ? "Increases" : "Reduces"} ${esc(impactParty)} Outstanding by ${esc(fmtINR(calc.grandTotal))}</div>`;
+        if (isGSTMode()) {
+          sb.innerHTML = `${pill}<div class="summary-rows">
+            <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
+            <div class="summary-row"><span class="text-muted">Taxable Amount</span><strong>${esc(fmtINR(calc.taxableAmount))}</strong></div>
+            ${calc.isInterState ? `<div class="summary-row"><span class="text-muted">IGST</span><span>${esc(fmtINR(calc.igst))}</span></div>` : `<div class="summary-row"><span class="text-muted">CGST</span><span>${esc(fmtINR(calc.cgst))}</span></div><div class="summary-row"><span class="text-muted">SGST</span><span>${esc(fmtINR(calc.sgst))}</span></div>`}
+            <div class="summary-row"><span class="text-muted">Round Off</span><span>${calc.roundOff >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.roundOff)))}</span></div>
+            <div class="summary-row total"><span>Grand Total</span><span id="nt-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
+          </div>`;
+        } else {
+          sb.innerHTML = `${pill}<div class="summary-rows">
+            <div class="summary-row"><span class="text-muted">Sub Total</span><strong>${esc(fmtINR(calc.subTotal))}</strong></div>
+            <div class="summary-row"><label for="nt-bill-disc" class="text-muted" style="font-size:13.5px;">Extra Discount (₹)</label><input id="nt-bill-disc" type="number" step="any" min="0" class="input" style="width:120px;min-height:36px;padding:5px 9px;text-align:right;" value="${esc(d.discount)}" placeholder="0" /></div>
+            <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
+            <div class="summary-row total"><span>Grand Total</span><span id="nt-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
+          </div>`;
+          const discInp = sb.querySelector("#nt-bill-disc");
+          if (discInp) bindNoteBillDiscInput(container, discInp);
+        }
+      }
+    }
+    const saveBtn = container.querySelector("#nt-save-btn");
+    if (saveBtn) {
+      saveBtn.textContent = `${d.editingNoteId ? `Update ${d.noteType} Note` : `Save ${d.noteType} Note`} (${fmtINR(calc.grandTotal)})`;
+    }
+  }
+
+  function bindNoteBillDiscInput(container, discInp) {
+    if (!discInp || discInp.dataset.bound) return;
+    discInp.dataset.bound = "1";
+    discInp.addEventListener("input", (e) => {
+      ws.noteDraft.discount = e.target.value;
+      const calc = calculateNoteDraft();
+      const gt = container.querySelector("#nt-grand-total-val");
+      if (gt) gt.textContent = fmtINR(calc.grandTotal);
+      const pill = container.querySelector("#nt-impact-pill");
+      if (pill) {
+        const nm = (calc.party && calc.party.Name) || "Party";
+        pill.textContent = `${ws.noteDraft.noteType === "Debit" ? "Increases" : "Reduces"} ${nm} Outstanding by ${fmtINR(calc.grandTotal)}`;
+      }
+      const btn = container.querySelector("#nt-save-btn");
+      if (btn) btn.textContent = `${ws.noteDraft.editingNoteId ? `Update ${ws.noteDraft.noteType} Note` : `Save ${ws.noteDraft.noteType} Note`} (${fmtINR(calc.grandTotal)})`;
+    });
+  }
+
+  function bindNoteEditorEvents(container) {
+    const d = ws.noteDraft;
+    $("nt-back-btn").addEventListener("click", () => {
+      ws.billsViewTab = "notes";
+      switchTab("bills");
+    });
+    const cancelBtn = $("nt-cancel-edit");
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", () => {
+        ws.noteDraft = null;
+        ws.billsViewTab = "notes";
+        switchTab("bills");
+      });
+    }
+
+    container.querySelectorAll("[data-nt-type]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (d.editingNoteId) return;
+        d.noteType = btn.dataset.ntType;
+        if (!d.editingNoteId) {
+          d.reason = d.noteType === "Debit" ? "Rate Difference" : "Sales Return";
+        }
+        renderNoteEditorView(container);
+      });
+    });
+
+    const pSearch = $("nt-party-search");
+    const pDrop = $("nt-party-dropdown");
+    const renderDrop = (qStr) => {
+      const q = String(qStr || "").trim().toLowerCase();
+      const hits = ws.parties.filter(
+        (p) => !q || p.Name.toLowerCase().includes(q) || p.Phone.toLowerCase().includes(q)
+      );
+      pDrop.innerHTML = hits.length
+        ? hits
+            .slice(0, 30)
+            .map(
+              (p) => `<button type="button" class="party-opt" data-nt-pick="${esc(p.PartyID)}"><div><strong>${esc(p.Name)}</strong><small>${esc(p.Phone || "No phone")}</small></div><span style="font-size:12px;color:#1D4ED8;font-weight:700;">Select</span></button>`
+            )
+            .join("")
+        : `<div style="padding:12px;font-size:13px;color:#64748B;">No matching party.</div>`;
+      pDrop.querySelectorAll("[data-nt-pick]").forEach((opt) => {
+        opt.addEventListener("click", () => {
+          const p = findPartyById(opt.dataset.ntPick);
+          if (!p) return;
+          d.partyId = p.PartyID;
+          d.partyQuery = p.Name;
+          d.originalBillId = "";
+          d.originalBillNo = "";
+          d.originalBillDate = "";
+          pDrop.classList.add("hidden");
+          renderNoteEditorView(container);
+        });
+      });
+      pDrop.classList.remove("hidden");
+    };
+    pSearch.addEventListener("focus", () => renderDrop(pSearch.value));
+    pSearch.addEventListener("input", (e) => {
+      d.partyQuery = e.target.value;
+      renderDrop(e.target.value);
+    });
+    const clr = $("nt-clear-party");
+    if (clr) {
+      clr.addEventListener("click", () => {
+        d.partyId = "";
+        d.partyQuery = "";
+        d.originalBillId = "";
+        d.originalBillNo = "";
+        d.originalBillDate = "";
+        renderNoteEditorView(container);
+      });
+    }
+
+    $("nt-date").addEventListener("change", (e) => {
+      d.noteDate = e.target.value || getTodayISO();
+    });
+    $("nt-orig-bill").addEventListener("change", (e) => {
+      const b = ws.bills.find((x) => x.BillID === e.target.value);
+      d.originalBillId = b ? b.BillID : "";
+      d.originalBillNo = b ? b.BillNo : "";
+      d.originalBillDate = b ? parseDateISO(b.BillDate) : "";
+      $("nt-copy-items-btn").disabled = !b;
+    });
+    $("nt-copy-items-btn").addEventListener("click", () => {
+      const b = ws.bills.find((x) => x.BillID === d.originalBillId);
+      if (!b) return;
+      const items = Array.isArray(b.ItemsJSON) ? b.ItemsJSON : [];
+      if (items.length === 0) {
+        showToast("Selected bill has no line items to copy.", "warning");
+        return;
+      }
+      const gst = isGSTMode();
+      d.items = items.map((it) => {
+        const dType = it.discountType === "Rs" ? "Rs" : it.discountType === "%" ? "%" : toNum(it.discount) > 0 ? "Rs" : "%";
+        const dVal = it.discountValue !== undefined && it.discountValue !== "" ? String(it.discountValue) : toNum(it.discount) > 0 ? String(it.discount) : "";
+        return gst
+          ? { id: uid(), name: String(it.name || ""), hsn: String(it.hsn || ""), qty: String(it.qty ?? "1"), unit: String(it.unit || "NOS").toUpperCase(), rate: String(it.rate ?? ""), discountValue: dVal, discountType: dType, gstRate: String(it.gstRate ?? "5") }
+          : { id: uid(), name: String(it.name || ""), qty: String(it.qty ?? "1"), unit: String(it.unit || "NOS").toUpperCase(), rate: String(it.rate ?? ""), discountValue: dVal, discountType: dType };
+      });
+      renderNoteEditorView(container);
+      showToast(`Copied ${d.items.length} item(s) from ${b.BillNo}.`, "success");
+    });
+
+    $("nt-reason").addEventListener("change", (e) => {
+      d.reason = e.target.value;
+      renderNoteEditorView(container);
+    });
+    const custR = $("nt-custom-reason");
+    if (custR) {
+      custR.addEventListener("input", (e) => {
+        d.customReason = e.target.value;
+      });
+    }
+    $("nt-notes").addEventListener("input", (e) => {
+      d.notes = e.target.value;
+    });
+    $("nt-add-item").addEventListener("click", () => {
+      d.items.push(createEmptyItem(ws.activeMode));
+      renderNoteEditorView(container);
+    });
+    container.querySelectorAll("[data-nt-rem]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.ntRem);
+        if (d.items.length > 1) {
+          d.items.splice(idx, 1);
+          renderNoteEditorView(container);
+        }
+      });
+    });
+    container.querySelectorAll("[data-nt-field]").forEach((inp) => {
+      const ev = inp.tagName === "SELECT" ? "change" : "input";
+      inp.addEventListener(ev, (e) => {
+        const idx = Number(inp.dataset.idx);
+        if (d.items[idx]) {
+          d.items[idx][inp.dataset.ntField] = e.target.value;
+          refreshNoteTotalsOnly(container);
+        }
+      });
+    });
+    const discInp = container.querySelector("#nt-bill-disc");
+    if (discInp) bindNoteBillDiscInput(container, discInp);
+
+    $("nt-save-btn").addEventListener("click", () => handleSaveNote(container));
+  }
+
+  async function handleSaveNote(container) {
+    const d = ws.noteDraft;
+    const gst = isGSTMode();
+    const isEditing = Boolean(d.editingNoteId);
+    const calc = calculateNoteDraft();
+    if (!calc.party) {
+      showToast("Please select a party first.", "error");
+      return;
+    }
+    const validItems = calc.itemsCalc.filter((it) => String(it.name || "").trim() && it.qty > 0 && it.rate >= 0);
+    if (validItems.length === 0) {
+      showToast("Please add at least one valid item.", "error");
+      return;
+    }
+    const finalReason = d.reason === "Other" ? String(d.customReason || "").trim() || "Other" : d.reason;
+
+    const payload = {
+      NoteType: d.noteType,
+      NoteDate: d.noteDate || getTodayISO(),
+      OriginalBillID: d.originalBillId || "",
+      OriginalBillNo: d.originalBillNo || "",
+      OriginalBillDate: d.originalBillDate || "",
+      PartyID: calc.party.PartyID,
+      PartyName: calc.party.Name,
+      PartyPhone: calc.party.Phone,
+      Reason: finalReason,
+      ItemsJSON: validItems.map((it) =>
+        gst
+          ? { name: String(it.name).trim(), hsn: String(it.hsn || "").trim(), qty: it.qty, unit: it.unit || "NOS", rate: it.rate, discountValue: it.discountValue, discountType: it.discountType, discount: it.discount, gstRate: it.gstRate, taxable: it.taxable, taxAmount: it.taxAmount, total: it.total }
+          : { name: String(it.name).trim(), qty: it.qty, unit: it.unit || "NOS", rate: it.rate, discountValue: it.discountValue, discountType: it.discountType, discount: it.discount, total: it.total }
+      ),
+      TotalDiscount: calc.totalDiscount,
+      GrandTotal: calc.grandTotal,
+      Notes: String(d.notes || "").trim()
+    };
+    if (isEditing) {
+      payload.NoteID = d.editingNoteId;
+      payload.NoteNo = d.editingNoteNo;
+    }
+    if (gst) {
+      payload.PartyGSTIN = calc.party.GSTIN;
+      payload.PartyState = calc.party.State ? `${calc.party.State}${calc.partyStateCode ? ` (${calc.partyStateCode})` : ""}` : "";
+      payload.TaxableAmount = calc.taxableAmount;
+      payload.CGST = calc.cgst;
+      payload.SGST = calc.sgst;
+      payload.IGST = calc.igst;
+      payload.RoundOff = calc.roundOff;
+    } else {
+      payload.SubTotal = calc.subTotal;
+      payload.Discount = calc.discount;
+    }
+
+    const saveBtn = $("nt-save-btn");
+    saveBtn.disabled = true;
+    saveBtn.innerHTML = `<span class="spinner"></span> Saving ${d.noteType} Note...`;
+
+    try {
+      const res = await wsPost("saveNote", payload);
+      const resData = res && res.data && typeof res.data === "object" ? res.data : res;
+      const retNoteObj = (res && res.note) || (resData && resData.note) || null;
+      const retNoteNo = String(
+        (isEditing ? d.editingNoteNo : "") ||
+          (retNoteObj && retNoteObj.NoteNo) ||
+          (res && res.NoteNo) ||
+          getNextNotePreview(d.noteType)
+      );
+      const savedNote = normalizeNote({
+        ...payload,
+        ...(retNoteObj || {}),
+        PartyAddress: (calc.party && calc.party.Address) || "",
+        NoteID: (retNoteObj && retNoteObj.NoteID) || payload.NoteID || retNoteNo,
+        NoteNo: retNoteNo
+      });
+      upsertNoteInState(savedNote);
+
+      const updBills = (res && res.updatedBills) || (resData && resData.updatedBills);
+      if (Array.isArray(updBills)) updBills.forEach(upsertBillInState);
+
+      persistWorkspaceCache();
+      ws.noteDraft = null;
+      ws.billsViewTab = "notes";
+      switchTab("bills");
+      syncData({ silent: true });
+
+      const modalBody = openModal({
+        title: isEditing ? `${savedNote.NoteType} Note Updated!` : `${savedNote.NoteType} Note Saved!`,
+        bodyHtml: `
+          <div style="text-align:center;padding:8px 0 14px;">
+            <div class="lock-icon-circle lock-icon-green" style="width:54px;height:54px;">
+              <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="20 6 9 17 4 12"/></svg>
+            </div>
+            <div style="font-size:19px;font-weight:800;">${esc(savedNote.NoteNo)}</div>
+            <div class="text-muted" style="font-size:14px;">${esc(savedNote.PartyName)} &bull; <strong>${esc(fmtINR(savedNote.GrandTotal))}</strong></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:9px;">
+            <button type="button" class="btn btn-primary btn-block" id="ns-pdf">Download A4 PDF</button>
+            <button type="button" class="btn btn-whatsapp btn-block" id="ns-wa">Share on WhatsApp</button>
+            <button type="button" class="btn btn-secondary btn-block" id="ns-close">Done</button>
+          </div>
+        `
+      });
+      modalBody.querySelector("#ns-pdf").addEventListener("click", () => triggerNotePdf(savedNote));
+      modalBody.querySelector("#ns-wa").addEventListener("click", () => shareNoteWhatsApp(savedNote));
+      modalBody.querySelector("#ns-close").addEventListener("click", () => closeModal(true));
+    } catch (err) {
+      if (err && err.isAuthLock) return;
+      showToast((err && err.message) || "Failed to save note.", "error");
+      if (saveBtn && saveBtn.isConnected) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = `${isEditing ? `Update ${d.noteType} Note` : `Save ${d.noteType} Note`} (${fmtINR(calc.grandTotal)})`;
+      }
+    }
   }
 
   /* ---------------------------------------------------------
@@ -4119,13 +5391,14 @@
                 .map(({ bill, due }) => {
                   const val = billAdjustments.has(bill.BillID) ? round2(billAdjustments.get(bill.BillID)) : 0;
                   const checked = billAdjustments.has(bill.BillID) && val > 0;
+                  const cnAmt = getCreditNoteTotalForBill(bill);
                   return `
                     <div class="adj-bill-card ${checked ? "checked" : ""}" data-bill-card="${esc(bill.BillID)}">
                       <div class="adj-bill-top">
                         <label class="pay-check-label">
                           <input type="checkbox" data-bill-chk="${esc(bill.BillID)}" data-bill-due="${due}" ${checked ? "checked" : ""} />
                           <div>
-                            <strong>${esc(bill.BillNo)}</strong>
+                            <strong>${esc(bill.BillNo)}</strong> ${cnAmt > 0.01 ? `<span class="cn-mini-badge">CN: -${esc(fmtINR(cnAmt))}</span>` : ""}
                             <div class="text-muted" style="font-size:11.5px;">${esc(fmtDate(bill.BillDate))}</div>
                           </div>
                         </label>
@@ -4561,7 +5834,7 @@
             <input id="st-upi" type="text" class="input" value="${esc(s.UPI_ID || "")}" placeholder="shop@okaxis" />
           </div>
 
-          <div class="settings-section-label">Bill Numbering &amp; Terms</div>
+          <div class="settings-section-label">Bill &amp; Note Numbering &amp; Terms</div>
           <div class="form-row-2">
             <div class="form-field">
               <label for="st-prefix">Bill Prefix</label>
@@ -4572,10 +5845,37 @@
               <input id="st-nextno" type="number" min="1" class="input" value="${esc(s.NextInvoiceNo || 1)}" />
             </div>
           </div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="st-cn-prefix">Credit Note Prefix</label>
+              <input id="st-cn-prefix" type="text" class="input" value="${esc(s.CreditNotePrefix || (gst ? `CN${String(new Date().getFullYear()).slice(-2)}-` : "CN-"))}" />
+            </div>
+            <div class="form-field">
+              <label for="st-cn-next">Next CN No</label>
+              <input id="st-cn-next" type="number" min="1" class="input" value="${esc(s.NextCreditNoteNo || 1)}" />
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="st-dn-prefix">Debit Note Prefix</label>
+              <input id="st-dn-prefix" type="text" class="input" value="${esc(s.DebitNotePrefix || (gst ? `DN${String(new Date().getFullYear()).slice(-2)}-` : "DN-"))}" />
+            </div>
+            <div class="form-field">
+              <label for="st-dn-next">Next DN No</label>
+              <input id="st-dn-next" type="number" min="1" class="input" value="${esc(s.NextDebitNoteNo || 1)}" />
+            </div>
+          </div>
           <div class="form-field">
             <label for="st-terms">Terms &amp; Conditions</label>
             <textarea id="st-terms" class="textarea" placeholder="Goods once sold will not be taken back.&#10;Subject to local jurisdiction only.">${esc(s.Terms || "")}</textarea>
           </div>
+          <button type="button" class="backup-settings-card-btn" id="st-open-backup">
+            <div>
+              <strong>Backup / Restore Data</strong>
+              <small>Download or restore your complete GST &amp; Non-GST shop backup (.json)</small>
+            </div>
+            <span class="backup-settings-arrow">Open &rarr;</span>
+          </button>
           <div class="modal-actions">
             <button type="button" class="btn btn-secondary" id="st-cancel">Cancel</button>
             <button type="submit" class="btn btn-primary" id="st-save">Save Settings</button>
@@ -4583,6 +5883,11 @@
         </form>
       `
     });
+
+    const openBkBtn = body.querySelector("#st-open-backup");
+    if (openBkBtn) {
+      openBkBtn.addEventListener("click", () => openBackupRestoreModal({ initialTab: "backup" }));
+    }
 
     const logoInput = body.querySelector("#st-logo-input");
     const logoPreview = body.querySelector("#st-logo-preview");
@@ -4663,6 +5968,10 @@
         UPI_ID: body.querySelector("#st-upi").value.trim(),
         InvoicePrefix: body.querySelector("#st-prefix").value.trim(),
         NextInvoiceNo: Math.max(1, Math.floor(toNum(body.querySelector("#st-nextno").value) || 1)),
+        CreditNotePrefix: body.querySelector("#st-cn-prefix").value.trim(),
+        NextCreditNoteNo: Math.max(1, Math.floor(toNum(body.querySelector("#st-cn-next").value) || 1)),
+        DebitNotePrefix: body.querySelector("#st-dn-prefix").value.trim(),
+        NextDebitNoteNo: Math.max(1, Math.floor(toNum(body.querySelector("#st-dn-next").value) || 1)),
         Terms: body.querySelector("#st-terms").value.trim()
       };
 
@@ -4704,6 +6013,459 @@
   }
 
   /* ---------------------------------------------------------
+     PRIVATE PER-SHOP BACKUP & RESTORE (GST + NON-GST)
+     --------------------------------------------------------- */
+  function getLastBackupKey(shopId) {
+    return `lastBackup_${String(shopId || "default").trim()}`;
+  }
+
+  function clearBothWorkspaceCaches(shopId) {
+    const id = String(shopId || "").trim();
+    const keys = [getCacheKey("GST"), getCacheKey("NonGST")];
+    if (id) {
+      keys.push(`${CACHE_PREFIX}${id}_GST`, `${CACHE_PREFIX}${id}_NonGST`);
+    }
+    Array.from(new Set(keys)).forEach((k) => {
+      try {
+        localStorage.removeItem(k);
+      } catch (_e) {}
+    });
+  }
+
+  function countBackupList(val) {
+    return Array.isArray(val) ? val.length : 0;
+  }
+
+  function extractModeCounts(data, modePrefix) {
+    const lowerPrefix = modePrefix.toLowerCase();
+    const nested =
+      data[modePrefix] ||
+      data[lowerPrefix] ||
+      (modePrefix === "NonGST" ? data.nonGst || data.nonGST || data.nongst : null) ||
+      null;
+    const pick = (keyName) => {
+      if (nested && typeof nested === "object") {
+        const lowerKey = keyName.toLowerCase();
+        if (Array.isArray(nested[keyName])) return nested[keyName].length;
+        if (Array.isArray(nested[lowerKey])) return nested[lowerKey].length;
+      }
+      const flatKey = `${modePrefix}_${keyName}`;
+      if (Array.isArray(data[flatKey])) return data[flatKey].length;
+      const hitKey = Object.keys(data).find((k) => k.toLowerCase() === flatKey.toLowerCase());
+      if (hitKey && Array.isArray(data[hitKey])) return data[hitKey].length;
+      return 0;
+    };
+    return {
+      parties: pick("Parties"),
+      bills: pick("Bills"),
+      payments: pick("Payments"),
+      notes: pick("Notes")
+    };
+  }
+
+  function inspectBackupJson(parsed) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { valid: false, error: "Invalid backup file format (expected a JSON object)." };
+    }
+    if (parsed.app !== "SmartBillSaaS") {
+      return {
+        valid: false,
+        error: "Invalid backup file. This file was not exported from Smart Bill SaaS."
+      };
+    }
+    if (!parsed.data || typeof parsed.data !== "object" || Array.isArray(parsed.data)) {
+      return { valid: false, error: "Invalid backup file: missing shop data section." };
+    }
+    const gst = extractModeCounts(parsed.data, "GST");
+    const nonGst = extractModeCounts(parsed.data, "NonGST");
+    return {
+      valid: true,
+      shopId: String(parsed.shopId || parsed.ShopID || "").trim(),
+      shopName: String(parsed.shopName || parsed.ShopName || "").trim(),
+      exportedAt: String(parsed.exportedAt || parsed.createdAt || "").trim(),
+      gst,
+      nonGst,
+      totalParties: gst.parties + nonGst.parties,
+      totalBills: gst.bills + nonGst.bills,
+      totalPayments: gst.payments + nonGst.payments,
+      totalNotes: gst.notes + nonGst.notes
+    };
+  }
+
+  function fmtBackupDateTime(val) {
+    if (!val) return "Not specified";
+    const dt = new Date(val);
+    if (Number.isNaN(dt.getTime())) return String(val);
+    return dt.toLocaleString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  }
+
+  function renderBackupPreviewHtml(info) {
+    if (!info || !info.valid) return "";
+    return `
+      <div class="backup-preview-card">
+        <div class="backup-preview-head">
+          <div>
+            <strong>${esc(info.shopName || "Unnamed Shop")}</strong>
+            <div style="font-size:11.5px;color:#64748B;">Shop ID: <strong>${esc(info.shopId || "—")}</strong></div>
+          </div>
+          <span>${esc(fmtBackupDateTime(info.exportedAt))}</span>
+        </div>
+        <div class="backup-preview-body">
+          <div class="backup-mode-grid">
+            <div class="backup-mode-box gst">
+              <div class="backup-mode-label">GST Data</div>
+              <div class="backup-counts-list">
+                <span>Parties: <strong>${info.gst.parties}</strong></span>
+                <span>Bills: <strong>${info.gst.bills}</strong></span>
+                <span>Payments: <strong>${info.gst.payments}</strong></span>
+                <span>Notes: <strong>${info.gst.notes}</strong></span>
+              </div>
+            </div>
+            <div class="backup-mode-box nongst">
+              <div class="backup-mode-label">Non-GST Data</div>
+              <div class="backup-counts-list">
+                <span>Parties: <strong>${info.nonGst.parties}</strong></span>
+                <span>Bills: <strong>${info.nonGst.bills}</strong></span>
+                <span>Payments: <strong>${info.nonGst.payments}</strong></span>
+                <span>Notes: <strong>${info.nonGst.notes}</strong></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function sanitizeBackupFilenamePart(str) {
+    return String(str || "Shop")
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 40) || "Shop";
+  }
+
+  function openBackupRestoreModal({ initialTab = "backup" } = {}) {
+    const user = getAuthUser() || {};
+    const sub = getAuthSub() || {};
+    const currentShopId = String(sub.shopId || user.shopId || "").trim();
+    const currentShopName = String(sub.shopName || user.shopName || "My Shop").trim();
+    const lastKey = getLastBackupKey(currentShopId);
+
+    let activeTab = initialTab === "restore" ? "restore" : "backup";
+    let parsedBackup = null;
+    let parsedInfo = null;
+    let showConfirm = false;
+    let lastExportSummary = null;
+
+    const body = openModal({
+      title: "Backup & Restore Data",
+      bodyHtml: `<div id="bk-root"></div>`
+    });
+
+    function renderModalContent() {
+      const root = body.querySelector("#bk-root");
+      if (!root) return;
+      const lastIso = localStorage.getItem(lastKey) || "";
+      const lastText = lastIso ? fmtBackupDateTime(lastIso) : "No backup downloaded yet";
+
+      const isMismatch = Boolean(
+        parsedInfo && parsedInfo.valid && parsedInfo.shopId !== currentShopId
+      );
+
+      root.innerHTML = `
+        <div class="backup-tabs" role="tablist">
+          <button type="button" class="backup-tab-btn ${activeTab === "backup" ? "active" : ""}" data-bk-tab="backup" role="tab" aria-selected="${activeTab === "backup"}">Download Backup</button>
+          <button type="button" class="backup-tab-btn ${activeTab === "restore" ? "active" : ""}" data-bk-tab="restore" role="tab" aria-selected="${activeTab === "restore"}">Restore Data</button>
+        </div>
+
+        ${
+          activeTab === "backup"
+            ? `
+          <div class="backup-panel">
+            <div class="backup-info-box">
+              Downloads only your shop's complete <strong>GST &amp; Non-GST</strong> data (Parties, Bills, Payments, Notes, Settings &amp; Logo) as a private backup file.
+            </div>
+            <div class="backup-last-row">
+              <span>Last backup downloaded:</span>
+              <strong id="bk-last-date">${esc(lastText)}</strong>
+            </div>
+            <button type="button" class="btn btn-primary btn-block btn-lg" id="bk-download-btn">
+              Download Backup File
+            </button>
+            <div id="bk-export-err" class="form-alert form-alert-error hidden"></div>
+            ${
+              lastExportSummary
+                ? `
+              <div class="backup-summary-card">
+                <div class="backup-summary-title">Backup downloaded successfully!</div>
+                <div class="backup-counts-list">
+                  <span>GST Bills: <strong>${lastExportSummary.gst.bills}</strong></span>
+                  <span>Non-GST Bills: <strong>${lastExportSummary.nonGst.bills}</strong></span>
+                  <span>Parties: <strong>${lastExportSummary.totalParties}</strong></span>
+                  <span>Payments: <strong>${lastExportSummary.totalPayments}</strong></span>
+                  <span>Notes: <strong>${lastExportSummary.totalNotes}</strong></span>
+                </div>
+              </div>`
+                : ""
+            }
+            <p class="backup-tip">Save this file safely on Google Drive, your phone Downloads, or WhatsApp.</p>
+          </div>
+        `
+            : `
+          <div class="backup-panel">
+            <label class="backup-file-picker" for="bk-file-input">
+              <strong>${parsedInfo && parsedInfo.valid ? "Choose a different .json backup file" : "Select .json Backup File"}</strong>
+              <small>Only backups exported for ${esc(currentShopName)} (${esc(currentShopId)}) can be restored</small>
+              <input id="bk-file-input" type="file" accept=".json,application/json" class="hidden" />
+            </label>
+
+            <div id="bk-file-err" class="form-alert form-alert-error hidden"></div>
+
+            ${parsedInfo && parsedInfo.valid ? renderBackupPreviewHtml(parsedInfo) : ""}
+
+            ${
+              isMismatch
+                ? `<div class="form-alert form-alert-error" role="alert">This backup belongs to another shop (${esc(parsedInfo.shopName || parsedInfo.shopId)}). You can only restore backups for ${esc(currentShopName)} (${esc(currentShopId)}).</div>`
+                : ""
+            }
+
+            <div class="backup-warn-box">
+              Restoring will replace your shop's current GST &amp; Non-GST records with this backup file. If your Google Sheet was deleted, a new sheet will be created automatically.
+            </div>
+
+            ${
+              showConfirm && parsedBackup && parsedInfo && parsedInfo.valid && !isMismatch
+                ? `
+              <div class="backup-confirm-bar">
+                <p>Replace all current GST &amp; Non-GST records for ${esc(currentShopName)} with this backup?</p>
+                <div class="backup-confirm-actions">
+                  <button type="button" class="btn btn-secondary" id="bk-confirm-cancel">Cancel</button>
+                  <button type="button" class="btn btn-danger-solid" id="bk-confirm-yes">Yes, Restore Now</button>
+                </div>
+              </div>`
+                : `<button type="button" class="btn btn-danger-solid btn-block btn-lg" id="bk-restore-btn" ${!parsedInfo || !parsedInfo.valid || isMismatch ? "disabled" : ""}>Restore Shop Data</button>`
+            }
+          </div>
+        `
+        }
+      `;
+
+      root.querySelectorAll("[data-bk-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeTab = btn.dataset.bkTab;
+          showConfirm = false;
+          renderModalContent();
+        });
+      });
+
+      const dlBtn = root.querySelector("#bk-download-btn");
+      if (dlBtn) {
+        dlBtn.addEventListener("click", async () => {
+          const errEl = root.querySelector("#bk-export-err");
+          if (errEl) errEl.classList.add("hidden");
+          dlBtn.disabled = true;
+          dlBtn.innerHTML = `<span class="spinner"></span> Preparing Full Backup...`;
+
+          try {
+            // Strictly NO mode param — backend exports all 10 tabs of this shop only
+            const res = await apiPost("exportBackup", {});
+            const backupObj = res.backup || (res.data && res.data.backup) || res.data || null;
+            if (!backupObj || typeof backupObj !== "object") {
+              throw new Error("Server returned an empty backup payload.");
+            }
+            const pretty = JSON.stringify(backupObj, null, 2);
+            const blob = new Blob([pretty], { type: "application/json" });
+            const url = URL.createObjectURL(blob);
+            const today = getTodayISO();
+            const safeShop = sanitizeBackupFilenamePart(backupObj.shopName || currentShopName);
+            const safeId = sanitizeBackupFilenamePart(backupObj.shopId || currentShopId || "SHOP");
+            const fileName = `Backup_${safeShop}_${safeId}_${today}.json`;
+
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+            const nowIso = new Date().toISOString();
+            try {
+              localStorage.setItem(lastKey, nowIso);
+            } catch (_e) {}
+
+            lastExportSummary = inspectBackupJson(backupObj);
+            if (!lastExportSummary.valid) {
+              lastExportSummary = {
+                valid: true,
+                gst: { bills: 0, parties: 0, payments: 0, notes: 0 },
+                nonGst: { bills: 0, parties: 0, payments: 0, notes: 0 },
+                totalParties: 0,
+                totalBills: 0,
+                totalPayments: 0,
+                totalNotes: 0
+              };
+            }
+            showToast(`Backup downloaded: ${fileName}`, "success");
+            renderModalContent();
+          } catch (err) {
+            if (err && err.isAuthLock) return;
+            if (errEl) {
+              errEl.textContent = (err && err.message) || "Failed to export backup.";
+              errEl.classList.remove("hidden");
+            } else {
+              showToast((err && err.message) || "Failed to export backup.", "error");
+            }
+            if (dlBtn.isConnected) {
+              dlBtn.disabled = false;
+              dlBtn.textContent = "Download Backup File";
+            }
+          }
+        });
+      }
+
+      const fileInp = root.querySelector("#bk-file-input");
+      if (fileInp) {
+        fileInp.addEventListener("change", (e) => {
+          const file = e.target.files && e.target.files[0];
+          const fileErr = root.querySelector("#bk-file-err");
+          if (fileErr) fileErr.classList.add("hidden");
+          showConfirm = false;
+          if (!file) return;
+
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              const obj = JSON.parse(String(reader.result || ""));
+              const info = inspectBackupJson(obj);
+              if (!info.valid) {
+                parsedBackup = null;
+                parsedInfo = null;
+                renderModalContent();
+                const nextErr = body.querySelector("#bk-file-err");
+                if (nextErr) {
+                  nextErr.textContent = info.error;
+                  nextErr.classList.remove("hidden");
+                }
+                return;
+              }
+              parsedBackup = obj;
+              parsedInfo = info;
+              renderModalContent();
+            } catch (_parseErr) {
+              parsedBackup = null;
+              parsedInfo = null;
+              renderModalContent();
+              const nextErr = body.querySelector("#bk-file-err");
+              if (nextErr) {
+                nextErr.textContent = "Could not read JSON file. Please pick a valid Smart Bill backup (.json).";
+                nextErr.classList.remove("hidden");
+              }
+            }
+          };
+          reader.onerror = () => {
+            if (fileErr) {
+              fileErr.textContent = "Failed to read the selected file.";
+              fileErr.classList.remove("hidden");
+            }
+          };
+          reader.readAsText(file);
+        });
+      }
+
+      const restoreBtn = root.querySelector("#bk-restore-btn");
+      if (restoreBtn) {
+        restoreBtn.addEventListener("click", () => {
+          if (!parsedBackup || !parsedInfo || !parsedInfo.valid || isMismatch) return;
+          showConfirm = true;
+          renderModalContent();
+        });
+      }
+
+      const cancelConfirm = root.querySelector("#bk-confirm-cancel");
+      if (cancelConfirm) {
+        cancelConfirm.addEventListener("click", () => {
+          showConfirm = false;
+          renderModalContent();
+        });
+      }
+
+      const yesConfirm = root.querySelector("#bk-confirm-yes");
+      if (yesConfirm) {
+        yesConfirm.addEventListener("click", async () => {
+          if (!parsedBackup || !parsedInfo || !parsedInfo.valid || isMismatch) return;
+          yesConfirm.disabled = true;
+          if (cancelConfirm) cancelConfirm.disabled = true;
+          setModalLocked(true);
+          yesConfirm.innerHTML = `<span class="spinner"></span> Restoring...`;
+
+          try {
+            const res = await apiPost("restoreBackup", { backup: parsedBackup });
+            clearBothWorkspaceCaches(currentShopId);
+            ws.settings = {};
+            ws.parties = [];
+            ws.bills = [];
+            ws.payments = [];
+            ws.notes = [];
+            ws.hasLoadedOnce = false;
+
+            const returnedLogo =
+              res.shopLogo !== undefined
+                ? res.shopLogo
+                : res.restoreResult && res.restoreResult.shopLogo !== undefined
+                ? res.restoreResult.shopLogo
+                : undefined;
+            if (returnedLogo !== undefined) {
+              persistUserShopLogo(returnedLogo, currentShopName);
+            }
+
+            const recreated = Boolean(
+              res.restoreResult && res.restoreResult.sheetRecreated
+            );
+            const prevMode = ws.activeMode;
+            const wasInApp = getActiveScreenId() === "app-shell" && Boolean(prevMode);
+
+            setModalLocked(false);
+            closeModal(true);
+            showToast(
+              recreated
+                ? "New Google Sheet created and all records recovered!"
+                : "Shop backup restored successfully!",
+              "success"
+            );
+
+            if (wasInApp) {
+              enterWorkspace(prevMode);
+            } else {
+              showLauncher();
+            }
+          } catch (err) {
+            setModalLocked(false);
+            if (err && err.isAuthLock) return;
+            showConfirm = false;
+            renderModalContent();
+            const nextErr = body.querySelector("#bk-file-err");
+            if (nextErr) {
+              nextErr.textContent = (err && err.message) || "Failed to restore backup.";
+              nextErr.classList.remove("hidden");
+            } else {
+              showToast((err && err.message) || "Failed to restore backup.", "error");
+            }
+          }
+        });
+      }
+    }
+
+    renderModalContent();
+  }
+
+  /* ---------------------------------------------------------
      GLOBAL EVENTS & INITIALIZATION
      --------------------------------------------------------- */
   function bindStaticEvents() {
@@ -4712,12 +6474,13 @@
       if (!btn.innerHTML.trim()) btn.innerHTML = getEyeIconHtml(false);
     });
 
-    // Global outside-click handler to close party search dropdown without leaking listeners
+    // Global outside-click handler to close party search dropdowns without leaking listeners
     document.addEventListener("click", (ev) => {
-      const drop = $("nb-party-dropdown");
-      if (drop && !drop.classList.contains("hidden") && !ev.target.closest(".party-combo")) {
-        drop.classList.add("hidden");
-      }
+      if (ev.target.closest(".party-combo")) return;
+      ["nb-party-dropdown", "nt-party-dropdown"].forEach((id) => {
+        const drop = $(id);
+        if (drop && !drop.classList.contains("hidden")) drop.classList.add("hidden");
+      });
     });
 
     // Global delegated password eye toggle
@@ -4775,6 +6538,12 @@
     );
     $("blocked-logout-btn").addEventListener("click", handleLogout);
 
+    // Sheet missing recovery screen actions
+    $("sheet-missing-restore-btn").addEventListener("click", () =>
+      openBackupRestoreModal({ initialTab: "restore" })
+    );
+    $("sheet-missing-logout-btn").addEventListener("click", handleLogout);
+
     // Renewal screen actions
     $("renewal-back-btn").addEventListener("click", () => {
       if (renewalState.isLocked) return;
@@ -4820,6 +6589,9 @@
     $("launcher-sub-badge").addEventListener("click", () => {
       if (!isAdminUser()) openRenewalScreen({ isLocked: false });
     });
+    $("btn-backup-restore").addEventListener("click", () =>
+      openBackupRestoreModal({ initialTab: "backup" })
+    );
     $("btn-change-password").addEventListener("click", openChangePasswordModal);
     $("btn-logout").addEventListener("click", handleLogout);
     $("btn-open-admin").addEventListener("click", () => {
@@ -4894,6 +6666,10 @@
     handleAuthLock,
     showScreen,
     showLauncher,
+    showSheetMissingScreen,
+    openBackupRestoreModal,
+    inspectBackupJson,
+    renderBackupPreviewHtml,
     openInstallAppModal,
     openChangePasswordModal,
     handleLogout,
