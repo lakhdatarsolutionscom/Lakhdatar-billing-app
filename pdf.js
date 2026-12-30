@@ -663,8 +663,21 @@
         ? Math.round(subTotalTaxable + totalTaxAmt)
         : Math.max(0, round2(subTotalTaxable - billExtraDiscount));
 
-    const paidAtCreation = round2(safeBill.PaidAtCreation);
-    const balanceDue = Math.max(0, round2(grandTotal - paidAtCreation));
+    const hasPaySummary =
+      safeBill.PaidAmount !== undefined &&
+      safeBill.PaidAmount !== null &&
+      safeBill.PaidAmount !== "" &&
+      Number.isFinite(Number(safeBill.PaidAmount));
+    const paidAmount = hasPaySummary
+      ? round2(safeBill.PaidAmount)
+      : round2(safeBill.PaidAtCreation);
+    const balanceDue =
+      safeBill.BalanceDue !== undefined &&
+      safeBill.BalanceDue !== null &&
+      safeBill.BalanceDue !== "" &&
+      Number.isFinite(Number(safeBill.BalanceDue))
+        ? Math.max(0, round2(safeBill.BalanceDue))
+        : Math.max(0, round2(grandTotal - paidAmount));
     const payMode = pdfText(safeBill.PaymentMode);
 
     // Load Logo + UPI QR + Website QR in parallel
@@ -986,7 +999,7 @@
     doc.text(`Paid${payMode ? ` (${payMode})` : ""}: `, M_L + 3, y + 3.5);
     doc.setFont("helvetica", "bold");
     doc.setTextColor(...C.emerald);
-    doc.text(fmtRs(paidAtCreation), M_L + 22 + (payMode ? doc.getTextWidth(` (${payMode})`) : 0), y + 3.5);
+    doc.text(fmtRs(paidAmount), M_L + 22 + (payMode ? doc.getTextWidth(` (${payMode})`) : 0), y + 3.5);
 
     doc.setFont("helvetica", "normal");
     doc.setTextColor(...C.slate);

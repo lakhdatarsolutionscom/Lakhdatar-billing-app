@@ -1169,7 +1169,18 @@
       return;
     }
 
-    if (!isAdminUser(user) && sub) {
+    // Completely bypass GST/Non-GST launcher for Master Admin account
+    if (isAdminUser(user)) {
+      ws.activeMode = null;
+      if (window.AdminPanel) {
+        if (getActiveScreenId() !== "admin-screen") {
+          window.AdminPanel.open();
+        }
+      }
+      return;
+    }
+
+    if (sub) {
       if (sub.isBlocked) {
         showBlockedScreen();
         return;
@@ -1185,7 +1196,7 @@
     $("launcher-shop-name").textContent = shopName;
     $("launcher-user-meta").textContent = `${user.ownerName || user.username || "Owner"}${user.role ? ` · ${user.role}` : ""}`;
     $("launcher-shop-id-pill").textContent = (sub && sub.shopId) || user.shopId ? `Shop ID: ${(sub && sub.shopId) || user.shopId}` : "";
-    $("btn-open-admin").classList.toggle("hidden", !isAdminUser(user));
+    $("btn-open-admin").classList.add("hidden");
     applyShopAppBranding(shopName, user.shopLogo || "");
     updateSubscriptionBanners();
     showScreen("launcher-screen");
@@ -1628,6 +1639,16 @@
   }
 
   function normalizePayment(raw) {
+    let allocJson = "";
+    if (typeof raw.AllocationsJSON === "string" && raw.AllocationsJSON.trim() !== "") {
+      allocJson = raw.AllocationsJSON.trim();
+    } else if (Array.isArray(raw.AllocationsJSON)) {
+      allocJson = JSON.stringify(raw.AllocationsJSON);
+    } else if (Array.isArray(raw.Allocations)) {
+      allocJson = JSON.stringify(raw.Allocations);
+    } else if (typeof raw.allocationsJSON === "string" && raw.allocationsJSON.trim() !== "") {
+      allocJson = raw.allocationsJSON.trim();
+    }
     return {
       PaymentID: normId(raw.PaymentID || raw.paymentId || raw.id),
       PaymentDate: parseDateISO(raw.PaymentDate || raw.paymentDate) || getTodayISO(),
@@ -1636,8 +1657,117 @@
       Amount: cleanZero(raw.Amount ?? raw.amount ?? 0),
       Mode: String(raw.Mode || raw.mode || "Cash").trim(),
       ReferenceBillNo: String(raw.ReferenceBillNo || raw.referenceBillNo || "").trim(),
-      Note: String(raw.Note || raw.note || "").trim()
+      Note: String(raw.Note || raw.note || "").trim(),
+      AllocationsJSON: allocJson
     };
+  }
+
+  function upsertPaymentInState(raw) {
+    if (!raw || typeof raw !== "object") return;
+    const p = normalizePayment(raw);
+    if (!p.PaymentID) return;
+    const idx = ws.payments.findIndex((x) => x.PaymentID === p.PaymentID);
+    if (idx >= 0) ws.payments[idx] = p;
+    else ws.payments.push(p);
+  }
+
+  function upsertBillInState(raw) {
+    if (!raw || typeof raw !== "object") return;
+    const b = normalizeBill(raw);
+    if (!b.BillID && !b.BillNo) return;
+    const idx = ws.bills.findIndex(
+      (x) => (b.BillID && x.BillID === b.BillID) || (b.BillNo && x.BillNo === b.BillNo)
+    );
+    if (idx >= 0) ws.bills[idx] = b;
+    else ws.bills.push(b);
+  }
+
+  /* ---------------------------------------------------------
+     ALLOCATION & BILL STATUS HELPERS (SINGLE SOURCE OF TRUTH)
+     --------------------------------------------------------- */
+  function getEffectiveAllocations(payment) {
+    if (!payment || typeof payment !== "object") return [];
+    const rawJson = payment.AllocationsJSON;
+    if (typeof rawJson === "string" && rawJson.trim() !== "") {
+      try {
+        let parsed = JSON.parse(rawJson);
+        if (typeof parsed === "string" && parsed.trim() !== "") {
+          parsed = JSON.parse(parsed);
+        }
+        if (Array.isArray(parsed)) {
+          return parsed
+            .map((a) => ({
+              billId: normId(a && (a.billId || a.BillID)),
+              billNo: String((a && (a.billNo || a.BillNo)) || "").trim(),
+              amount: cleanZero(a && (a.amount ?? a.Amount ?? 0))
+            }))
+            .filter((a) => (a.billId || a.billNo) && a.amount > 0.004);
+        }
+      } catch (_e) {
+        return [];
+      }
+      // Explicit empty array "[]" means unadjusted advance — do NOT fall back to ReferenceBillNo
+      return [];
+    }
+
+    // Legacy row fallback (pre-AllocationsJSON): match ReferenceBillNo for the same PartyID
+    const refNo = String(payment.ReferenceBillNo || "").trim().toLowerCase();
+    if (!refNo) return [];
+    const matchedBill = ws.bills.find(
+      (b) =>
+        normId(b.PartyID) === normId(payment.PartyID) &&
+        String(b.BillNo || "").trim().toLowerCase() === refNo
+    );
+    if (!matchedBill) return [];
+    const amt = Math.min(round2(toNum(payment.Amount)), round2(toNum(matchedBill.GrandTotal)));
+    if (amt <= 0.004) return [];
+    return [{ billId: matchedBill.BillID, billNo: matchedBill.BillNo, amount: amt }];
+  }
+
+  function getPaymentUnadjusted(payment) {
+    const allocs = getEffectiveAllocations(payment);
+    const allocatedSum = allocs.reduce((s, a) => s + toNum(a.amount), 0);
+    return Math.max(0, round2(toNum(payment && payment.Amount) - allocatedSum));
+  }
+
+  function getBillPaymentSummary(bill, excludePaymentId = null) {
+    if (!bill || typeof bill !== "object") {
+      return { paidAmount: 0, balanceDue: 0, status: "Unpaid" };
+    }
+    const targetId = normId(bill.BillID);
+    const targetNo = String(bill.BillNo || "").trim().toLowerCase();
+    const excludeId = excludePaymentId ? normId(excludePaymentId) : "";
+
+    let totalAllocated = 0;
+    ws.payments.forEach((pay) => {
+      if (excludeId && normId(pay.PaymentID) === excludeId) return;
+      const allocs = getEffectiveAllocations(pay);
+      allocs.forEach((a) => {
+        const matchById = targetId && a.billId && a.billId === targetId;
+        const matchByNo = !a.billId && targetNo && String(a.billNo || "").trim().toLowerCase() === targetNo;
+        if (matchById || matchByNo) {
+          totalAllocated += toNum(a.amount);
+        }
+      });
+    });
+
+    const grandTotal = round2(toNum(bill.GrandTotal));
+    const paidAmount = round2(totalAllocated);
+    const balanceDue = Math.max(0, round2(grandTotal - paidAmount));
+    const status =
+      grandTotal > 0 && balanceDue <= 0.01
+        ? "Paid"
+        : paidAmount > 0.01
+        ? "Partial"
+        : "Unpaid";
+
+    return { paidAmount, balanceDue, status };
+  }
+
+  function getSeparateAdjustedForBill(bill) {
+    if (!bill) return 0;
+    const sum = getBillPaymentSummary(bill);
+    return Math.max(0, round2(sum.paidAmount - cleanZero(bill.PaidAtCreation)));
   }
 
   function setSyncBanner(msg, isError = false, isSuccess = false) {
@@ -1746,7 +1876,11 @@
   function enterWorkspace(mode) {
     const user = getAuthUser();
     const sub = getAuthSub();
-    if (!isAdminUser(user) && sub) {
+    if (isAdminUser(user)) {
+      if (window.AdminPanel) window.AdminPanel.open();
+      return;
+    }
+    if (sub) {
       if (sub.isBlocked) {
         showBlockedScreen();
         return;
@@ -1950,7 +2084,8 @@
     const party = findPartyById(bill.PartyID);
     const shopName = ws.settings.BusinessName || (getAuthSub() || {}).shopName || "Our Shop";
     const upi = ws.settings.UPI_ID || "";
-    const due = Math.max(0, round2(toNum(bill.GrandTotal) - toNum(bill.PaidAtCreation)));
+    const paySum = getBillPaymentSummary(bill);
+    const due = paySum.balanceDue;
     const label = isGSTMode() ? "Tax Invoice" : "Bill / Estimate";
 
     let msg =
@@ -1959,11 +2094,11 @@
       `${label}: *${bill.BillNo}*\n` +
       `Date: ${fmtDate(bill.BillDate)}\n` +
       `Bill Amount: *${fmtINR(bill.GrandTotal)}*\n`;
-    if (bill.PaidAtCreation > 0) {
-      msg += `Paid: ${fmtINR(bill.PaidAtCreation)}\n`;
+    if (paySum.paidAmount > 0.01) {
+      msg += `Paid: ${fmtINR(paySum.paidAmount)}\n`;
     }
     msg += `Balance Due: *${fmtINR(due)}*\n`;
-    if (due > 0 && upi) {
+    if (due > 0.01 && upi) {
       msg += `\nPay easily via UPI: ${upi}\n`;
     }
     msg += `\nPlease download/request the PDF invoice if needed. Thank you!`;
@@ -1992,6 +2127,7 @@
     const items = Array.isArray(bill.ItemsJSON)
       ? bill.ItemsJSON.map((it) => ({ ...it }))
       : bill.ItemsJSON;
+    const paySum = getBillPaymentSummary(bill);
     return {
       ...bill,
       PartyName: bill.PartyName || (party && party.Name) || "Customer",
@@ -2006,7 +2142,10 @@
         : "",
       ItemsJSON: items,
       ExtraJSON: bill.ExtraJSON || "",
-      TotalDiscount: cleanZero(bill.TotalDiscount ?? bill.Discount ?? 0)
+      TotalDiscount: cleanZero(bill.TotalDiscount ?? bill.Discount ?? 0),
+      PaidAmount: paySum.paidAmount,
+      BalanceDue: paySum.balanceDue,
+      Status: paySum.status
     };
   }
 
@@ -2087,18 +2226,22 @@
   }
 
   function renderBillRowCard(bill) {
-    const due = Math.max(0, round2(toNum(bill.GrandTotal) - toNum(bill.PaidAtCreation)));
+    const paySum = getBillPaymentSummary(bill);
     return `
       <div class="bill-row-card">
         <div class="row-main">
           <div>
             <div class="row-title">
               <span>${esc(bill.BillNo || "Bill")}</span>
-              ${getStatusBadgeHtml(bill.Status)}
+              ${getStatusBadgeHtml(paySum.status)}
             </div>
             <div class="row-sub">
               <strong>${esc(bill.PartyName || "Customer")}</strong> &bull; ${esc(fmtDate(bill.BillDate))}
-              ${due > 0 && bill.PaidAtCreation > 0 ? ` &bull; Due: <span class="text-red">${esc(fmtINR(due))}</span>` : ""}
+              ${
+                paySum.status === "Partial"
+                  ? ` &bull; <span class="text-green">Paid ${esc(fmtINR(paySum.paidAmount))}</span> &bull; <span class="text-red">Due ${esc(fmtINR(paySum.balanceDue))}</span>`
+                  : ""
+              }
             </div>
           </div>
           <div class="row-amount">
@@ -2251,7 +2394,14 @@
         });
         if (!ok) return;
         try {
-          await wsPost("deleteBill", { BillID: b.BillID, BillNo: b.BillNo });
+          const delRes = await wsPost("deleteBill", { BillID: b.BillID, BillNo: b.BillNo });
+          ws.bills = ws.bills.filter((x) => x.BillID !== b.BillID && x.BillNo !== b.BillNo);
+          if (delRes && Array.isArray(delRes.updatedPayments)) {
+            delRes.updatedPayments.forEach(upsertPaymentInState);
+          } else if (delRes && delRes.data && Array.isArray(delRes.data.updatedPayments)) {
+            delRes.data.updatedPayments.forEach(upsertPaymentInState);
+          }
+          persistWorkspaceCache();
           showToast(`Bill ${b.BillNo} deleted.`, "success");
           await syncData({ silent: true });
         } catch (err) {
@@ -2719,8 +2869,21 @@
     bindNewBillEvents(container);
   }
 
+  function getEditingBillSeparateAdjusted() {
+    if (!ws.draft || !ws.draft.editingBillId) return 0;
+    const origBill = ws.bills.find(
+      (b) => b.BillID === ws.draft.editingBillId || b.BillNo === ws.draft.editingBillNo
+    );
+    return origBill ? getSeparateAdjustedForBill(origBill) : 0;
+  }
+
   function renderDraftSummaryInner(calc, paidPreview) {
-    const due = Math.max(0, calc.grandTotal - paidPreview);
+    const separateAdjusted = getEditingBillSeparateAdjusted();
+    const due = Math.max(0, round2(calc.grandTotal - separateAdjusted - paidPreview));
+    const sepAdjRow =
+      separateAdjusted > 0.005
+        ? `<div class="summary-row"><span class="text-muted">Adjusted via Payments</span><strong class="text-green">${esc(fmtINR(separateAdjusted))}</strong></div>`
+        : "";
     if (isGSTMode()) {
       const stateInfo =
         calc.bizStateCode && calc.partyStateCode
@@ -2741,8 +2904,9 @@
           }
           <div class="summary-row"><span class="text-muted">Round Off</span><span id="nb-roundoff-val">${calc.roundOff >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.roundOff)))}</span></div>
           <div class="summary-row total"><span>Grand Total</span><span id="nb-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
-          ${paidPreview > 0 ? `<div class="summary-row"><span class="text-green">Paid Now</span><strong class="text-green" id="nb-paid-val">${esc(fmtINR(paidPreview))}</strong></div>` : ""}
-          <div class="summary-row"><span class="text-muted">Balance Due</span><strong id="nb-due-val" class="${due > 0 ? "text-red" : "text-green"}">${esc(fmtINR(due))}</strong></div>
+          ${sepAdjRow}
+          ${paidPreview > 0 ? `<div class="summary-row"><span class="text-green">Paid at Creation</span><strong class="text-green" id="nb-paid-val">${esc(fmtINR(paidPreview))}</strong></div>` : ""}
+          <div class="summary-row"><span class="text-muted">Balance Due</span><strong id="nb-due-val" class="${due > 0.01 ? "text-red" : "text-green"}">${esc(fmtINR(due))}</strong></div>
         </div>
       `;
     }
@@ -2756,8 +2920,9 @@
         </div>
         <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green" id="nb-total-disc-val">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
         <div class="summary-row total"><span>Grand Total</span><span id="nb-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
-        ${paidPreview > 0 ? `<div class="summary-row"><span class="text-green">Paid Now</span><strong class="text-green" id="nb-paid-val">${esc(fmtINR(paidPreview))}</strong></div>` : ""}
-        <div class="summary-row"><span class="text-muted">Balance Due</span><strong id="nb-due-val" class="${due > 0 ? "text-red" : "text-green"}">${esc(fmtINR(due))}</strong></div>
+        ${sepAdjRow}
+        ${paidPreview > 0 ? `<div class="summary-row"><span class="text-green">Paid at Creation</span><strong class="text-green" id="nb-paid-val">${esc(fmtINR(paidPreview))}</strong></div>` : ""}
+        <div class="summary-row"><span class="text-muted">Balance Due</span><strong id="nb-due-val" class="${due > 0.01 ? "text-red" : "text-green"}">${esc(fmtINR(due))}</strong></div>
       </div>
     `;
   }
@@ -2776,7 +2941,8 @@
           : d.paymentType === "partial"
           ? Math.min(nextCalc.grandTotal, Math.max(0, round2(d.partialAmount)))
           : 0;
-      const due = Math.max(0, nextCalc.grandTotal - nextPaid);
+      const sepAdj = getEditingBillSeparateAdjusted();
+      const due = Math.max(0, round2(nextCalc.grandTotal - sepAdj - nextPaid));
       const tdEl = container.querySelector("#nb-total-disc-val");
       if (tdEl) tdEl.textContent = `${nextCalc.totalDiscount > 0 ? "- " : ""}${fmtINR(nextCalc.totalDiscount)}`;
       const gtEl = container.querySelector("#nb-grand-total-val");
@@ -2784,7 +2950,7 @@
       const dueEl = container.querySelector("#nb-due-val");
       if (dueEl) {
         dueEl.textContent = fmtINR(due);
-        dueEl.className = due > 0 ? "text-red" : "text-green";
+        dueEl.className = due > 0.01 ? "text-red" : "text-green";
       }
       const saveBtn = container.querySelector("#nb-save-btn");
       if (saveBtn) {
@@ -3378,24 +3544,60 @@
               ${ledger.timeline
                 .map((item) => {
                   const cls = item.type === "bill" ? "tl-bill" : item.type === "payment" ? "tl-payment" : "tl-opening";
+                  let extraHtml = "";
+                  let actionsHtml = "";
+
+                  if (item.type === "payment") {
+                    const pay = item.raw;
+                    const allocs = getEffectiveAllocations(pay);
+                    const unadj = getPaymentUnadjusted(pay);
+                    if (allocs.length > 0) {
+                      const adjText = allocs
+                        .map((a) => `${a.billNo || a.billId} (${fmtINR(a.amount)})`)
+                        .join(", ");
+                      extraHtml += `<div class="pay-adj-note">Adjusted: ${esc(adjText)}</div>`;
+                    }
+                    if (unadj > 0.01) {
+                      extraHtml += `<div class="pay-unadj-pill">${esc(fmtINR(unadj))} Unadjusted (Advance)</div>`;
+                    }
+                    actionsHtml = `
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;">
+                        ${unadj > 0.01 ? `<button type="button" class="btn btn-primary btn-xs" data-adjust-pay="${esc(pay.PaymentID)}">Adjust Bills</button>` : ""}
+                        <button type="button" class="btn btn-outline-blue btn-xs" data-edit-pay="${esc(pay.PaymentID)}">Edit</button>
+                        <button type="button" class="btn btn-danger-soft btn-xs" data-del-pay="${esc(pay.PaymentID)}">Delete</button>
+                      </div>
+                    `;
+                  } else if (item.type === "bill") {
+                    const bill = item.raw;
+                    const paySum = getBillPaymentSummary(bill);
+                    extraHtml = `
+                      <div style="margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;">
+                        ${getStatusBadgeHtml(paySum.status)}
+                        ${
+                          paySum.status === "Partial"
+                            ? `<span class="text-green">Paid ${esc(fmtINR(paySum.paidAmount))}</span> · <span class="text-red">Due ${esc(fmtINR(paySum.balanceDue))}</span>`
+                            : ""
+                        }
+                      </div>
+                    `;
+                    actionsHtml = `
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;">
+                        <button type="button" class="btn btn-outline-blue btn-xs" data-edit-bill="${esc(bill.BillID)}">Edit</button>
+                        <button type="button" class="btn btn-secondary btn-xs" data-pdf-bill="${esc(bill.BillID)}">Bill PDF</button>
+                      </div>
+                    `;
+                  }
+
                   return `
                     <div class="timeline-item ${cls}">
-                      <div>
+                      <div style="min-width:0;flex:1;">
                         <strong style="font-size:14.5px;">${esc(item.title)}</strong>
                         <div class="row-sub">
                           ${item.date ? esc(fmtDate(item.date)) : "Opening"}
                           ${item.subtitle ? ` · ${esc(item.subtitle)}` : ""}
                         </div>
-                        ${
-                          item.type === "payment"
-                            ? `<button type="button" class="btn btn-danger-soft btn-sm" style="margin-top:6px;min-height:28px;padding:3px 9px;font-size:12px;" data-del-pay="${esc(item.raw.PaymentID)}">Delete Payment</button>`
-                            : item.type === "bill"
-                            ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
-                                 <button type="button" class="btn btn-outline-blue btn-sm" style="min-height:28px;padding:3px 9px;font-size:12px;" data-edit-bill="${esc(item.raw.BillID)}">Edit</button>
-                                 <button type="button" class="btn btn-secondary btn-sm" style="min-height:28px;padding:3px 9px;font-size:12px;" data-pdf-bill="${esc(item.raw.BillID)}">Bill PDF</button>
-                               </div>`
-                            : ""
-                        }
+                        ${extraHtml}
+                        ${actionsHtml}
                       </div>
                       <div class="row-amount">
                         ${item.debit > 0 ? `<strong class="text-red">+ ${esc(fmtINR(item.debit))}</strong>` : `<strong class="text-green">- ${esc(fmtINR(item.credit))}</strong>`}
@@ -3414,6 +3616,20 @@
     $("lg-receive-btn").addEventListener("click", () => openReceivePaymentModal(p, () => renderActiveView()));
     $("lg-stmt-pdf").addEventListener("click", () => triggerStatementPdf(ledger));
     $("lg-wa-rem").addEventListener("click", () => sharePartyReminderWhatsApp(p, ledger.outstanding));
+
+    container.querySelectorAll("[data-adjust-pay]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pay = ledger.payments.find((x) => x.PaymentID === btn.dataset.adjustPay);
+        if (pay) openReceivePaymentModal(p, () => renderActiveView(), { editingPayment: pay, scrollToBills: true });
+      });
+    });
+
+    container.querySelectorAll("[data-edit-pay]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pay = ledger.payments.find((x) => x.PaymentID === btn.dataset.editPay);
+        if (pay) openReceivePaymentModal(p, () => renderActiveView(), { editingPayment: pay, scrollToBills: false });
+      });
+    });
 
     $("lg-del-party").addEventListener("click", async () => {
       const ok = await confirmDialog({
@@ -3666,26 +3882,54 @@
     });
   }
 
-  function openReceivePaymentModal(preselectedParty = null, onSaved = null) {
+  function openReceivePaymentModal(preselectedParty = null, onSaved = null, options = {}) {
+    const editingPayment = options && options.editingPayment ? options.editingPayment : null;
+    const isEdit = Boolean(editingPayment);
+    const scrollToBills = Boolean(options && options.scrollToBills);
+
     if (ws.parties.length === 0) {
       showToast("Add a party first before recording a payment.", "warning");
       return;
     }
+
     const outMap = getPartyOutstandingMap();
-    const defaultId = preselectedParty ? preselectedParty.PartyID : "";
+    const excludePaymentId = isEdit ? editingPayment.PaymentID : null;
+
+    let selectedPartyId = isEdit
+      ? normId(editingPayment.PartyID)
+      : preselectedParty
+      ? normId(preselectedParty.PartyID)
+      : "";
+    const selectedAdvanceIds = new Set();
+    const billAdjustments = new Map(); // billId -> numeric amount
+
+    // Pre-fill existing bill adjustments when editing a payment
+    if (isEdit) {
+      getEffectiveAllocations(editingPayment).forEach((a) => {
+        const matched = ws.bills.find(
+          (b) =>
+            (a.billId && b.BillID === a.billId) ||
+            (a.billNo && String(b.BillNo || "").toLowerCase() === a.billNo.toLowerCase())
+        );
+        const key = (matched && matched.BillID) || a.billId;
+        if (key && a.amount > 0.004) {
+          billAdjustments.set(key, round2(a.amount));
+        }
+      });
+    }
 
     const body = openModal({
-      title: "Receive Payment",
+      title: isEdit ? "Edit Payment" : "Receive Payment",
       bodyHtml: `
         <form id="pay-form" class="form-grid" novalidate>
           <div class="form-field">
             <label for="pay-party">Party *</label>
-            <select id="pay-party" class="select" required>
+            <select id="pay-party" class="select" required ${isEdit ? "disabled" : ""}>
               <option value="">Select Party</option>
               ${ws.parties
                 .map((p) => {
                   const due = (outMap.get(p.PartyID) || { outstanding: 0 }).outstanding;
-                  return `<option value="${esc(p.PartyID)}" ${p.PartyID === defaultId ? "selected" : ""}>${esc(p.Name)} (${due > 0 ? `Due: ${fmtINR(due)}` : "Settled"})</option>`;
+                  return `<option value="${esc(p.PartyID)}" ${p.PartyID === selectedPartyId ? "selected" : ""}>${esc(p.Name)} (${due > 0.01 ? `Due: ${fmtINR(due)}` : due < -0.01 ? `Adv: ${fmtINR(Math.abs(due))}` : "Settled"})</option>`;
                 })
                 .join("")}
             </select>
@@ -3693,81 +3937,446 @@
           <div class="form-row-2">
             <div class="form-field">
               <label for="pay-amount">Amount Received (₹) *</label>
-              <input id="pay-amount" type="number" step="any" min="0.01" class="input" placeholder="0.00" required />
+              <input id="pay-amount" type="number" step="any" min="0" class="input" placeholder="0.00" value="${isEdit ? esc(editingPayment.Amount) : ""}" />
             </div>
             <div class="form-field">
               <label for="pay-date">Date *</label>
-              <input id="pay-date" type="date" class="input" value="${getTodayISO()}" required />
+              <input id="pay-date" type="date" class="input" value="${isEdit ? esc(editingPayment.PaymentDate || getTodayISO()) : getTodayISO()}" required />
             </div>
           </div>
           <div class="form-row-2">
             <div class="form-field">
               <label for="pay-mode">Payment Mode</label>
               <select id="pay-mode" class="select">
-                <option value="Cash">Cash</option>
-                <option value="UPI">UPI</option>
-                <option value="Bank">Bank Transfer</option>
-                <option value="Cheque">Cheque</option>
+                ${["Cash", "UPI", "Bank", "Cheque"]
+                  .map((m) => `<option value="${m}" ${isEdit && editingPayment.Mode === m ? "selected" : ""}>${m}</option>`)
+                  .join("")}
               </select>
             </div>
             <div class="form-field">
               <label for="pay-ref">Ref Bill No <span class="label-hint">(optional)</span></label>
-              <input id="pay-ref" type="text" class="input" placeholder="e.g. Bill #" />
+              <input id="pay-ref" type="text" class="input" placeholder="Leave blank if adjusting below" value="${isEdit ? esc(editingPayment.ReferenceBillNo || "") : ""}" />
             </div>
           </div>
           <div class="form-field">
             <label for="pay-note">Note <span class="label-hint">(optional)</span></label>
-            <input id="pay-note" type="text" class="input" placeholder="e.g. Paid via GPay" />
+            <input id="pay-note" type="text" class="input" placeholder="e.g. Paid via GPay / Advance" value="${isEdit ? esc(editingPayment.Note || "") : ""}" />
           </div>
-          <div class="modal-actions">
-            <button type="button" class="btn btn-secondary" id="pay-cancel">Cancel</button>
-            <button type="submit" class="btn btn-emerald" id="pay-save">Save Payment</button>
+
+          <!-- Dynamic Section A: Unadjusted Advance Available -->
+          <div id="pay-advance-container" class="hidden"></div>
+
+          <!-- Dynamic Section B: Adjust Against Pending Bills -->
+          <div id="pay-bills-container" class="hidden"></div>
+
+          <div id="pay-error" class="form-alert form-alert-error hidden"></div>
+
+          <div class="pay-summary-sticky">
+            <div class="pay-sum-grid" id="pay-summary-grid"></div>
+            <div style="display:flex;justify-content:flex-end;gap:10px;">
+              <button type="button" class="btn btn-secondary" id="pay-cancel">Cancel</button>
+              <button type="submit" class="btn btn-emerald" id="pay-save">${isEdit ? "Update Payment" : "Save Payment"}</button>
+            </div>
           </div>
         </form>
       `
     });
 
+    const partySel = body.querySelector("#pay-party");
+    const amtInp = body.querySelector("#pay-amount");
+    const advContainer = body.querySelector("#pay-advance-container");
+    const billsContainer = body.querySelector("#pay-bills-container");
+    const errEl = body.querySelector("#pay-error");
+    const sumGrid = body.querySelector("#pay-summary-grid");
+
+    function getAvailableAdvancesForParty() {
+      if (isEdit || !selectedPartyId) return [];
+      return ws.payments
+        .filter((p) => p.PartyID === selectedPartyId && getPaymentUnadjusted(p) > 0.01)
+        .sort((a, b) => String(a.PaymentDate).localeCompare(String(b.PaymentDate)));
+    }
+
+    function getAdjustableBillsForParty() {
+      if (!selectedPartyId) return [];
+      return ws.bills
+        .filter((b) => {
+          if (b.PartyID !== selectedPartyId) return false;
+          const sum = getBillPaymentSummary(b, excludePaymentId);
+          return sum.balanceDue > 0.01 || billAdjustments.has(b.BillID);
+        })
+        .map((b) => ({
+          bill: b,
+          due: getBillPaymentSummary(b, excludePaymentId).balanceDue
+        }))
+        .sort((a, b) => {
+          const dCmp = String(a.bill.BillDate).localeCompare(String(b.bill.BillDate));
+          if (dCmp !== 0) return dCmp;
+          return String(a.bill.BillNo || "").localeCompare(String(b.bill.BillNo || ""));
+        });
+    }
+
+    function computePoolAndTotals() {
+      const newPay = Math.max(0, round2(amtInp.value));
+      let advPool = 0;
+      getAvailableAdvancesForParty().forEach((adv) => {
+        if (selectedAdvanceIds.has(adv.PaymentID)) {
+          advPool = round2(advPool + getPaymentUnadjusted(adv));
+        }
+      });
+      const totalPool = round2(newPay + advPool);
+      let adjustedTotal = 0;
+      billAdjustments.forEach((v) => {
+        if (toNum(v) > 0.004) adjustedTotal = round2(adjustedTotal + toNum(v));
+      });
+      const remaining = round2(totalPool - adjustedTotal);
+      return { newPay, advPool, totalPool, adjustedTotal, remaining };
+    }
+
+    function renderSummary() {
+      const t = computePoolAndTotals();
+      const remClass = t.remaining < -0.005 ? "text-red" : t.remaining > 0.005 ? "text-gst" : "text-green";
+      sumGrid.innerHTML = `
+        <span>New Payment: <strong>${esc(fmtINR(t.newPay))}</strong></span>
+        ${t.advPool > 0.005 ? `<span>From Advance: <strong class="text-green">${esc(fmtINR(t.advPool))}</strong></span>` : ""}
+        <span>Total Pool: <strong>${esc(fmtINR(t.totalPool))}</strong></span>
+        <span>Adjusted to Bills: <strong>${esc(fmtINR(t.adjustedTotal))}</strong></span>
+        <span>Remaining as Advance: <strong class="${remClass}">${esc(fmtINR(Math.abs(t.remaining)))}${t.remaining < -0.005 ? " (Over)" : ""}</strong></span>
+      `;
+    }
+
+    function renderDynamicSections() {
+      errEl.classList.add("hidden");
+      const advances = getAvailableAdvancesForParty();
+      if (advances.length === 0) {
+        advContainer.innerHTML = "";
+        advContainer.classList.add("hidden");
+      } else {
+        const totalAvailAdv = round2(advances.reduce((s, p) => s + getPaymentUnadjusted(p), 0));
+        advContainer.classList.remove("hidden");
+        advContainer.innerHTML = `
+          <div class="pay-section-box adv-box">
+            <div class="pay-section-head">
+              <span>Previous Advance Available: ${esc(fmtINR(totalAvailAdv))}</span>
+              <span style="font-size:11.5px;font-weight:600;">Check to apply</span>
+            </div>
+            <div class="pay-section-body">
+              ${advances
+                .map((p) => {
+                  const avail = getPaymentUnadjusted(p);
+                  const checked = selectedAdvanceIds.has(p.PaymentID);
+                  return `
+                    <div class="adv-row-card ${checked ? "checked" : ""}">
+                      <div class="adv-row-top">
+                        <label class="pay-check-label">
+                          <input type="checkbox" data-adv-check="${esc(p.PaymentID)}" ${checked ? "checked" : ""} />
+                          <div>
+                            <strong>${esc(fmtDate(p.PaymentDate))} · ${esc(p.Mode)}</strong>
+                            <div class="text-muted" style="font-size:11.5px;">Total ${esc(fmtINR(p.Amount))}${p.Note ? ` · ${esc(p.Note)}` : ""}</div>
+                          </div>
+                        </label>
+                        <div style="text-align:right;font-size:12px;">
+                          <div style="color:#065F46;font-weight:800;">Avail: ${esc(fmtINR(avail))}</div>
+                          <div style="color:#1D4ED8;font-weight:600;">Use Advance</div>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          </div>
+        `;
+        advContainer.querySelectorAll("[data-adv-check]").forEach((chk) => {
+          chk.addEventListener("change", () => {
+            const id = chk.dataset.advCheck;
+            if (chk.checked) selectedAdvanceIds.add(id);
+            else selectedAdvanceIds.delete(id);
+            chk.closest(".adv-row-card").classList.toggle("checked", chk.checked);
+            renderSummary();
+          });
+        });
+      }
+
+      const adjBills = getAdjustableBillsForParty();
+      if (!selectedPartyId || adjBills.length === 0) {
+        billsContainer.innerHTML = selectedPartyId
+          ? `<div class="pay-section-box"><div class="pay-section-head"><span>Adjust Against Pending Bills (Optional)</span><span class="text-muted" style="font-weight:500;">No pending bills</span></div></div>`
+          : "";
+        billsContainer.classList.toggle("hidden", !selectedPartyId);
+      } else {
+        billsContainer.classList.remove("hidden");
+        billsContainer.innerHTML = `
+          <div class="pay-section-box" id="pay-bills-box">
+            <div class="pay-section-head">
+              <span>Adjust Against Pending Bills (Optional)</span>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn btn-outline-blue btn-xs" id="pay-auto-adj">Auto-Adjust (Oldest First)</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="pay-clear-adj">Clear</button>
+              </div>
+            </div>
+            <div class="pay-section-body">
+              ${adjBills
+                .map(({ bill, due }) => {
+                  const val = billAdjustments.has(bill.BillID) ? round2(billAdjustments.get(bill.BillID)) : 0;
+                  const checked = billAdjustments.has(bill.BillID) && val > 0;
+                  return `
+                    <div class="adj-bill-card ${checked ? "checked" : ""}" data-bill-card="${esc(bill.BillID)}">
+                      <div class="adj-bill-top">
+                        <label class="pay-check-label">
+                          <input type="checkbox" data-bill-chk="${esc(bill.BillID)}" data-bill-due="${due}" ${checked ? "checked" : ""} />
+                          <div>
+                            <strong>${esc(bill.BillNo)}</strong>
+                            <div class="text-muted" style="font-size:11.5px;">${esc(fmtDate(bill.BillDate))}</div>
+                          </div>
+                        </label>
+                        <span class="badge badge-unpaid" style="font-size:11px;">Due: ${esc(fmtINR(due))}</span>
+                      </div>
+                      <div class="adj-bill-meta">
+                        <span>Total: <strong>${esc(fmtINR(bill.GrandTotal))}</strong></span>
+                        <div class="adj-input-wrap">
+                          <span>Adjust ₹</span>
+                          <input type="number" step="any" min="0" max="${due}" data-bill-amt="${esc(bill.BillID)}" data-bill-due="${due}" value="${val > 0 ? val : ""}" placeholder="0.00" ${checked ? "" : "disabled"} />
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          </div>
+        `;
+
+        billsContainer.querySelector("#pay-auto-adj").addEventListener("click", () => {
+          errEl.classList.add("hidden");
+          const pool = computePoolAndTotals().totalPool;
+          if (pool <= 0.004) {
+            errEl.textContent = "Enter Amount Received or check an existing Advance first, then tap Auto-Adjust.";
+            errEl.classList.remove("hidden");
+            return;
+          }
+          billAdjustments.clear();
+          let rem = pool;
+          adjBills.forEach(({ bill, due }) => {
+            if (rem <= 0.004 || due <= 0.004) return;
+            const take = round2(Math.min(due, rem));
+            if (take > 0.004) {
+              billAdjustments.set(bill.BillID, take);
+              rem = round2(rem - take);
+            }
+          });
+          renderDynamicSections();
+        });
+
+        billsContainer.querySelector("#pay-clear-adj").addEventListener("click", () => {
+          billAdjustments.clear();
+          renderDynamicSections();
+        });
+
+        billsContainer.querySelectorAll("[data-bill-chk]").forEach((chk) => {
+          chk.addEventListener("change", () => {
+            errEl.classList.add("hidden");
+            const bid = chk.dataset.billChk;
+            const due = round2(chk.dataset.billDue);
+            const amtField = billsContainer.querySelector(`[data-bill-amt="${bid}"]`);
+            const card = chk.closest(".adj-bill-card");
+
+            if (chk.checked) {
+              const t = computePoolAndTotals();
+              const others = t.adjustedTotal - toNum(billAdjustments.get(bid) || 0);
+              const avail = Math.max(0, round2(t.totalPool - others));
+              const fill = round2(Math.min(due, avail));
+              billAdjustments.set(bid, fill);
+              if (amtField) {
+                amtField.disabled = false;
+                amtField.value = fill > 0 ? fill : "";
+              }
+              if (card) card.classList.add("checked");
+            } else {
+              billAdjustments.delete(bid);
+              if (amtField) {
+                amtField.disabled = true;
+                amtField.value = "";
+              }
+              if (card) card.classList.remove("checked");
+            }
+            renderSummary();
+          });
+        });
+
+        billsContainer.querySelectorAll("[data-bill-amt]").forEach((inp) => {
+          inp.addEventListener("input", () => {
+            errEl.classList.add("hidden");
+            const bid = inp.dataset.billAmt;
+            const due = round2(inp.dataset.billDue);
+            const t = computePoolAndTotals();
+            const others = t.adjustedTotal - toNum(billAdjustments.get(bid) || 0);
+            const maxAllowed = Math.max(0, round2(Math.min(due, t.totalPool - others)));
+            let entered = Math.max(0, round2(inp.value));
+            if (entered > maxAllowed) {
+              entered = maxAllowed;
+              inp.value = entered > 0 ? entered : "";
+            }
+            if (entered > 0.004) billAdjustments.set(bid, entered);
+            else billAdjustments.delete(bid);
+            renderSummary();
+          });
+        });
+      }
+
+      renderSummary();
+    }
+
+    partySel.addEventListener("change", () => {
+      selectedPartyId = normId(partySel.value);
+      selectedAdvanceIds.clear();
+      billAdjustments.clear();
+      renderDynamicSections();
+    });
+
+    amtInp.addEventListener("input", () => {
+      errEl.classList.add("hidden");
+      renderSummary();
+    });
+
+    renderDynamicSections();
+
+    if (scrollToBills) {
+      setTimeout(() => {
+        const box = body.querySelector("#pay-bills-box");
+        if (box) box.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 90);
+    }
+
     body.querySelector("#pay-cancel").addEventListener("click", () => closeModal(false));
     body.querySelector("#pay-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const party = findPartyById(body.querySelector("#pay-party").value);
-      const amount = round2(body.querySelector("#pay-amount").value);
+      errEl.classList.add("hidden");
+
+      const party = findPartyById(selectedPartyId);
       if (!party) {
-        showToast("Please select a party.", "error");
+        errEl.textContent = "Please select a party.";
+        errEl.classList.remove("hidden");
         return;
       }
-      if (amount <= 0) {
-        showToast("Please enter a valid payment amount.", "error");
+
+      const totals = computePoolAndTotals();
+      if (totals.adjustedTotal > totals.totalPool + 0.005) {
+        errEl.textContent = `Adjusted to Bills (${fmtINR(totals.adjustedTotal)}) exceeds Total Pool (${fmtINR(totals.totalPool)}).`;
+        errEl.classList.remove("hidden");
         return;
       }
+
+      if (totals.newPay <= 0.004 && (!isEdit && totals.advPool <= 0.004)) {
+        errEl.textContent = "Enter Amount Received or check an existing Advance to apply.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      if (!isEdit && totals.newPay <= 0.004 && totals.adjustedTotal <= 0.004) {
+        errEl.textContent = "Select at least one pending bill to adjust using your checked Advance.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      if (isEdit && totals.newPay <= 0.004) {
+        errEl.textContent = "Payment amount must be greater than ₹0.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      // Split billAdjustments: consume new payment cash FIRST, then checked old advances
+      const newCashAllocations = [];
+      const advBuckets = getAvailableAdvancesForParty()
+        .filter((p) => selectedAdvanceIds.has(p.PaymentID))
+        .map((p) => ({
+          PaymentID: p.PaymentID,
+          avail: getPaymentUnadjusted(p),
+          AddAllocations: []
+        }));
+
+      let cashLeft = totals.newPay;
+      billAdjustments.forEach((rawAmt, bid) => {
+        let amt = round2(rawAmt);
+        if (amt <= 0.004) return;
+        const b = ws.bills.find((x) => x.BillID === bid);
+        const billNo = (b && b.BillNo) || "";
+
+        if (cashLeft > 0.004) {
+          const fromCash = round2(Math.min(amt, cashLeft));
+          newCashAllocations.push({ billId: bid, billNo, amount: fromCash });
+          cashLeft = round2(cashLeft - fromCash);
+          amt = round2(amt - fromCash);
+        }
+
+        if (amt > 0.004 && !isEdit) {
+          for (const bucket of advBuckets) {
+            if (amt <= 0.004) break;
+            if (bucket.avail <= 0.004) continue;
+            const take = round2(Math.min(amt, bucket.avail));
+            bucket.AddAllocations.push({ billId: bid, billNo, amount: take });
+            bucket.avail = round2(bucket.avail - take);
+            amt = round2(amt - take);
+          }
+        }
+      });
+
+      const advanceAdjustments = advBuckets
+        .filter((b) => b.AddAllocations.length > 0)
+        .map((b) => ({ PaymentID: b.PaymentID, AddAllocations: b.AddAllocations }));
+
+      const refInput = body.querySelector("#pay-ref").value.trim();
       const payload = {
         PaymentDate: body.querySelector("#pay-date").value || getTodayISO(),
         PartyID: party.PartyID,
         PartyName: party.Name,
-        Amount: amount,
+        Amount: totals.newPay,
         Mode: body.querySelector("#pay-mode").value,
-        ReferenceBillNo: body.querySelector("#pay-ref").value.trim(),
-        Note: body.querySelector("#pay-note").value.trim()
+        Note: body.querySelector("#pay-note").value.trim(),
+        ReferenceBillNo:
+          newCashAllocations.length > 0 ? newCashAllocations[0].billNo : refInput,
+        Allocations: newCashAllocations,
+        AdvanceAdjustments: advanceAdjustments
       };
+      if (isEdit) payload.PaymentID = editingPayment.PaymentID;
 
       const btn = body.querySelector("#pay-save");
       btn.disabled = true;
       setModalLocked(true);
-      btn.innerHTML = `<span class="spinner"></span> Saving...`;
+      btn.innerHTML = `<span class="spinner"></span> ${isEdit ? "Updating..." : "Saving..."}`;
 
       try {
-        await wsPost("savePayment", payload);
-        await syncData({ silent: true });
+        const res = await wsPost("savePayment", payload);
+        const resData = res && res.data && typeof res.data === "object" ? res.data : res;
+
+        // Immediately apply returned payment, updatedPayments & updatedBills into state + cache
+        if (res && res.payment) upsertPaymentInState(res.payment);
+        else if (resData && resData.payment) upsertPaymentInState(resData.payment);
+
+        const updPays = (res && res.updatedPayments) || (resData && resData.updatedPayments);
+        if (Array.isArray(updPays)) updPays.forEach(upsertPaymentInState);
+
+        const updBills = (res && res.updatedBills) || (resData && resData.updatedBills);
+        if (Array.isArray(updBills)) updBills.forEach(upsertBillInState);
+
+        persistWorkspaceCache();
         setModalLocked(false);
         closeModal(true);
-        showToast(`Payment of ${fmtINR(amount)} recorded!`, "success");
+        renderActiveView();
+        showToast(
+          isEdit
+            ? "Payment & bill adjustments updated!"
+            : totals.newPay > 0
+            ? `Payment of ${fmtINR(totals.newPay)} saved!`
+            : `Advance of ${fmtINR(totals.adjustedTotal)} adjusted to bills!`,
+          "success"
+        );
         if (typeof onSaved === "function") onSaved();
+        syncData({ silent: true });
       } catch (err) {
         setModalLocked(false);
         if (err && err.isAuthLock) return;
         btn.disabled = false;
-        btn.textContent = "Save Payment";
-        showToast((err && err.message) || "Failed to save payment.", "error");
+        btn.textContent = isEdit ? "Update Payment" : "Save Payment";
+        errEl.textContent = (err && err.message) || "Failed to save payment.";
+        errEl.classList.remove("hidden");
       }
     });
   }
@@ -4285,6 +4894,9 @@
     handleAuthLock,
     showScreen,
     showLauncher,
+    openInstallAppModal,
+    openChangePasswordModal,
+    handleLogout,
     openModal,
     closeModal,
     setModalLocked,

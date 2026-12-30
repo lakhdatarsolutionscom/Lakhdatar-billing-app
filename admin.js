@@ -11,8 +11,7 @@
     isLoading: false,
     error: null,
     search: "",
-    filter: "all", // "all" | "active" | "expired" | "blocked"
-    resolvedListEndpoint: null // caches working endpoint combo for listing shops
+    filter: "all" // "all" | "active" | "expired" | "blocked"
   };
 
   function app() {
@@ -71,9 +70,10 @@
 
     let bucket = "active";
     const statusLower = rawStatus.toLowerCase();
+    const expiredFlag = raw.isExpired === true || String(raw.isExpired || "").toLowerCase() === "true";
     if (statusLower === "blocked" || statusLower === "suspended" || statusLower === "disabled") {
       bucket = "blocked";
-    } else if (statusLower === "expired" || (daysLeft !== null && daysLeft < 0)) {
+    } else if (expiredFlag || statusLower === "expired" || (daysLeft !== null && daysLeft < 0)) {
       bucket = "expired";
     } else {
       bucket = "active";
@@ -89,6 +89,7 @@
       planName,
       expiryDate,
       daysLeft,
+      isExpired: expiredFlag || bucket === "expired",
       status: rawStatus,
       bucket,
       sheetUrl,
@@ -96,54 +97,23 @@
     };
   }
 
-  function isUnknownActionError(err) {
-    const msg = String((err && err.message) || "").toLowerCase();
-    return (
-      msg.includes("unknown action") ||
-      msg.includes("invalid action") ||
-      msg.includes("unsupported action") ||
-      msg.includes("not found") ||
-      msg.includes("not supported")
-    );
-  }
-
   async function fetchShopsFromBackend() {
-    const candidates = adminState.resolvedListEndpoint
-      ? [adminState.resolvedListEndpoint]
-      : [
-          { method: "GET", action: "adminListShops" },
-          { method: "GET", action: "adminGetShops" },
-          { method: "POST", action: "adminListShops" },
-          { method: "POST", action: "adminGetShops" },
-          { method: "GET", action: "getAllShops" },
-          { method: "POST", action: "getAllShops" }
-        ];
-
-    let lastErr = null;
-    for (const c of candidates) {
-      try {
-        let json;
-        if (c.method === "GET") {
-          json = await app().apiGet({ action: c.action });
-        } else {
-          json = await app().apiPost(c.action, {});
-        }
-        adminState.resolvedListEndpoint = c;
-        const list =
-          (Array.isArray(json.shops) && json.shops) ||
-          (Array.isArray(json.data) && json.data) ||
-          (json.data && Array.isArray(json.data.shops) && json.data.shops) ||
-          [];
-        return list.map(normalizeShop).filter(Boolean);
-      } catch (err) {
-        if (err && (err.isAuthLock || err.isUnauthorized)) throw err;
-        lastErr = err;
-        if (!isUnknownActionError(err) && candidates.length > 1) {
-          throw err;
-        }
-      }
+    // Strictly POST { token, action: "adminGetShops", data: {} } with zero mode param
+    const json = await app().apiPost("adminGetShops", {});
+    if (json && json.platformConfig) {
+      app().setPlatformConfig(json.platformConfig);
     }
-    throw lastErr || new Error("Unable to load shops list from server.");
+    const list = Array.isArray(json && json.shops)
+      ? json.shops
+      : Array.isArray(json && json.data)
+      ? json.data
+      : json && json.data && Array.isArray(json.data.shops)
+      ? json.data.shops
+      : [];
+    // Exclude role === "Admin" accounts from customer KPI counts & list
+    return list
+      .map(normalizeShop)
+      .filter((s) => s && String(s.role || "").toLowerCase() !== "admin");
   }
 
   async function loadShops({ silent = false } = {}) {
@@ -158,7 +128,6 @@
     } catch (err) {
       if (err && (err.isAuthLock || err.isUnauthorized)) return;
       adminState.error = (err && err.message) || "Failed to fetch shops.";
-      if (!silent) app().showToast(adminState.error, "error");
     } finally {
       adminState.isLoading = false;
       render();
@@ -440,8 +409,10 @@
           ? `<div class="loading-state"><span class="spinner spinner-lg"></span><span>Loading shops...</span></div>`
           : adminState.error
           ? `<div class="empty-state"><h3>Unable to load shops</h3><p>${esc(adminState.error)}</p><button type="button" class="btn btn-primary" id="admin-retry-btn">Retry</button></div>`
+          : shops.length === 0
+          ? `<div class="empty-state"><h3>No customer shops yet</h3><p>New shops that sign up will appear here for activation and renewal management.</p></div>`
           : filtered.length === 0
-          ? `<div class="empty-state"><h3>No shops match</h3><p>${shops.length === 0 ? "No shops have registered yet." : "Try clearing your search or changing the filter."}</p></div>`
+          ? `<div class="empty-state"><h3>No matching shops</h3><p>Try clearing your search or switching the filter pill.</p></div>`
           : `<div class="admin-shop-list">${cardsHtml}</div>`
       }
     `;
@@ -700,11 +671,6 @@
   }
 
   function initAdminBindings() {
-    const backBtn = getEl("admin-back-btn");
-    if (backBtn && !backBtn.dataset.bound) {
-      backBtn.dataset.bound = "1";
-      backBtn.addEventListener("click", () => app().showLauncher());
-    }
     const refreshBtn = getEl("admin-refresh-btn");
     if (refreshBtn && !refreshBtn.dataset.bound) {
       refreshBtn.dataset.bound = "1";
@@ -712,6 +678,21 @@
         if (adminState.activeTab === "shops") loadShops();
         else render();
       });
+    }
+    const installBtn = getEl("admin-install-btn");
+    if (installBtn && !installBtn.dataset.bound) {
+      installBtn.dataset.bound = "1";
+      installBtn.addEventListener("click", () => app().openInstallAppModal());
+    }
+    const pwdBtn = getEl("admin-password-btn");
+    if (pwdBtn && !pwdBtn.dataset.bound) {
+      pwdBtn.dataset.bound = "1";
+      pwdBtn.addEventListener("click", () => app().openChangePasswordModal());
+    }
+    const logoutBtn = getEl("admin-logout-btn");
+    if (logoutBtn && !logoutBtn.dataset.bound) {
+      logoutBtn.dataset.bound = "1";
+      logoutBtn.addEventListener("click", () => app().handleLogout());
     }
     document.querySelectorAll("[data-admin-tab]").forEach((btn) => {
       if (btn.dataset.bound) return;
@@ -730,6 +711,8 @@
       return;
     }
     initAdminBindings();
+    const pName = app().getPlatformConfig().PlatformName || "Smart Bill Pro";
+    document.title = `${pName} — Master Admin Panel`;
     adminState.activeTab = "shops";
     app().showScreen("admin-screen");
     loadShops();
