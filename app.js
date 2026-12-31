@@ -651,76 +651,89 @@
   }
 
   function applyGlobalAppBranding(platformConfig = getPlatformConfig(), authUser = getAuthUser()) {
-    const cfg = normalizePlatformConfig(platformConfig || getPlatformConfig());
-    const user = authUser || getAuthUser();
-    const useShopForPwa =
-      String(cfg.UseAdminBrandingForPWA || "Yes").trim().toLowerCase() === "no" &&
-      Boolean(user && isValidLogoUrl(user.shopLogo));
+    try {
+      const cfg = normalizePlatformConfig(platformConfig || getPlatformConfig());
+      const user = authUser || getAuthUser();
+      const useShopForPwa =
+        String(cfg.UseAdminBrandingForPWA || "Yes").trim().toLowerCase() === "no" &&
+        Boolean(user && isValidLogoUrl(user.shopLogo));
 
-    const appName = useShopForPwa
-      ? String(user.shopName || cfg.PlatformName).trim()
-      : String(cfg.PlatformName || DEFAULT_PLATFORM_CONFIG.PlatformName).trim();
-    const appShortName = useShopForPwa
-      ? appName.slice(0, 12)
-      : String(cfg.AppShortName || cfg.PlatformName).trim().slice(0, 12);
-    const appThemeColor = sanitizeThemeColor(cfg.AppThemeColor);
-    const activeLogoSrc = useShopForPwa
-      ? String(user.shopLogo).trim()
-      : isValidLogoUrl(cfg.PlatformLogoDataURL)
-      ? String(cfg.PlatformLogoDataURL).trim()
-      : "";
+      const appName = useShopForPwa
+        ? String(user.shopName || cfg.PlatformName).trim()
+        : String(cfg.PlatformName || DEFAULT_PLATFORM_CONFIG.PlatformName).trim();
+      const appShortName = useShopForPwa
+        ? appName.slice(0, 12)
+        : String(cfg.AppShortName || cfg.PlatformName).trim().slice(0, 12);
+      const appThemeColor = sanitizeThemeColor(cfg.AppThemeColor);
+      const activeLogoSrc = useShopForPwa
+        ? String(user.shopLogo).trim()
+        : isValidLogoUrl(cfg.PlatformLogoDataURL)
+        ? String(cfg.PlatformLogoDataURL).trim()
+        : "";
 
-    // 1. Update visible logo & text slots across Landing, Admin, Lock/Renewal & Launcher
-    document.querySelectorAll("[data-platform-name]").forEach((el) => {
-      el.textContent = cfg.PlatformName;
-    });
-    applyLogoImages(cfg, user);
+      // 1. Update visible logo & text slots across Landing, Admin, Lock/Renewal & Launcher
+      document.querySelectorAll("[data-platform-name]").forEach((el) => {
+        el.textContent = cfg.PlatformName;
+      });
+      applyLogoImages(cfg, user);
 
-    // 2. Update Document Head metadata
-    document.title = appName;
-    const themeMeta = $("meta-theme-color");
-    if (themeMeta) themeMeta.setAttribute("content", appThemeColor);
-    const appleTitle = $("meta-app-title");
-    if (appleTitle) appleTitle.setAttribute("content", appShortName);
+      // 2. Update Document Head metadata
+      document.title = appName;
+      const themeMeta = $("meta-theme-color");
+      if (themeMeta) themeMeta.setAttribute("content", appThemeColor);
+      const appleTitle = $("meta-app-title");
+      if (appleTitle) appleTitle.setAttribute("content", appShortName);
 
-    // 3. Cache-keyed dynamic icon & absolute-URL Blob manifest update
-    const logoKey = activeLogoSrc
-      ? `${activeLogoSrc.length}:${activeLogoSrc.slice(-24)}`
-      : "default";
-    const iconCacheKey = `${cfg.BrandingUpdatedAt || ""}::${logoKey}`;
-    const fullSig = `${iconCacheKey}::${appName}::${appShortName}::${appThemeColor}`;
-    if (fullSig === lastBrandingSig) return;
-    lastBrandingSig = fullSig;
+      // 3. Cache-keyed dynamic icon & absolute-URL Blob manifest update
+      const logoKey = activeLogoSrc
+        ? `${activeLogoSrc.length}:${activeLogoSrc.slice(-24)}`
+        : "default";
+      const iconCacheKey = `${cfg.BrandingUpdatedAt || ""}::${logoKey}`;
+      const fullSig = `${iconCacheKey}::${appName}::${appShortName}::${appThemeColor}`;
+      if (fullSig === lastBrandingSig) return;
+      lastBrandingSig = fullSig;
 
-    const baseUrl = new URL("./", window.location.href).href;
-    if (!activeLogoSrc) {
-      applyManifestBlob(
-        appName,
-        appShortName,
-        appThemeColor,
-        new URL("./icon-192.png", baseUrl).href,
-        new URL("./icon-512.png", baseUrl).href
-      );
-      return;
-    }
+      const baseUrl = new URL("./", window.location.href).href;
+      if (!activeLogoSrc) {
+        applyManifestBlob(
+          appName,
+          appShortName,
+          appThemeColor,
+          new URL("./icon-192.png", baseUrl).href,
+          new URL("./icon-512.png", baseUrl).href
+        );
+        return;
+      }
 
-    const cached = pwaIconCache.get(iconCacheKey);
-    if (cached && cached.icon192 && cached.icon512) {
-      applyManifestBlob(appName, appShortName, appThemeColor, cached.icon192, cached.icon512);
-      return;
-    }
+      const cached = pwaIconCache.get(iconCacheKey);
+      if (cached && cached.icon192 && cached.icon512) {
+        applyManifestBlob(appName, appShortName, appThemeColor, cached.icon192, cached.icon512);
+        return;
+      }
 
-    const img = new Image();
-    if (/^https?:\/\//i.test(activeLogoSrc)) img.crossOrigin = "anonymous";
-    img.onload = () => {
-      try {
-        const icon192 = drawSquarePaddedIcon(img, 192);
-        const icon512 = drawSquarePaddedIcon(img, 512);
-        pwaIconCache.set(iconCacheKey, { icon192, icon512 });
-        if (lastBrandingSig === fullSig) {
-          applyManifestBlob(appName, appShortName, appThemeColor, icon192, icon512);
+      const img = new Image();
+      if (/^https?:\/\//i.test(activeLogoSrc)) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        try {
+          const icon192 = drawSquarePaddedIcon(img, 192);
+          const icon512 = drawSquarePaddedIcon(img, 512);
+          pwaIconCache.set(iconCacheKey, { icon192, icon512 });
+          if (lastBrandingSig === fullSig) {
+            applyManifestBlob(appName, appShortName, appThemeColor, icon192, icon512);
+          }
+        } catch (_e) {
+          if (lastBrandingSig === fullSig) {
+            applyManifestBlob(
+              appName,
+              appShortName,
+              appThemeColor,
+              new URL("./icon-192.png", baseUrl).href,
+              new URL("./icon-512.png", baseUrl).href
+            );
+          }
         }
-      } catch (_e) {
+      };
+      img.onerror = () => {
         if (lastBrandingSig === fullSig) {
           applyManifestBlob(
             appName,
@@ -730,20 +743,13 @@
             new URL("./icon-512.png", baseUrl).href
           );
         }
+      };
+      img.src = activeLogoSrc;
+    } catch (err) {
+      if (typeof console !== "undefined" && console.warn) {
+        console.warn("applyGlobalAppBranding skipped due to error:", err);
       }
-    };
-    img.onerror = () => {
-      if (lastBrandingSig === fullSig) {
-        applyManifestBlob(
-          appName,
-          appShortName,
-          appThemeColor,
-          new URL("./icon-192.png", baseUrl).href,
-          new URL("./icon-512.png", baseUrl).href
-        );
-      }
-    };
-    img.src = activeLogoSrc;
+    }
   }
 
   function applyShopAppBranding(shopName, logoDataURL) {
@@ -2247,62 +2253,75 @@
   }
 
   function enterWorkspace(mode) {
-    const user = getAuthUser();
-    const sub = getAuthSub();
-    if (isAdminUser(user)) {
-      if (window.AdminPanel) window.AdminPanel.open();
-      return;
-    }
-    if (sub) {
-      if (sub.isBlocked) {
-        showBlockedScreen();
+    try {
+      const user = getAuthUser();
+      const sub = getAuthSub();
+      if (isAdminUser(user)) {
+        if (window.AdminPanel) window.AdminPanel.open();
         return;
       }
-      if (sub.isExpired) {
-        openRenewalScreen({ isLocked: true });
-        return;
+      if (sub) {
+        if (sub.isBlocked) {
+          showBlockedScreen();
+          return;
+        }
+        if (sub.isExpired) {
+          openRenewalScreen({ isLocked: true });
+          return;
+        }
       }
+
+      // Complete isolation on switch
+      ws.activeMode = mode === "GST" ? "GST" : "NonGST";
+      ws.currentTab = "dashboard";
+      ws.selectedPartyId = null;
+      ws.settings = {};
+      ws.parties = [];
+      ws.bills = [];
+      ws.payments = [];
+      ws.notes = [];
+      ws.hasLoadedOnce = false;
+      ws.syncError = null;
+      ws.partySearch = "";
+      ws.partyFilter = "all";
+      ws.billSearch = "";
+      ws.billDateFilter = "all";
+      ws.billCustomDate = "";
+      ws.billsViewTab = "invoices";
+      ws.noteFilter = "all";
+      ws.noteSearch = "";
+      ws.draft = createEmptyDraft(ws.activeMode);
+      ws.noteDraft = null;
+
+      const shopName = (sub && sub.shopName) || (user && user.shopName) || "My Shop";
+      const gst = isGSTMode();
+      $("sidebar-shop-name").textContent = shopName;
+      $("sidebar-mode-badge").textContent = gst ? "TAX INVOICE" : "ESTIMATE / BILL";
+      $("topbar-title").textContent = gst ? "GST Billing" : "Non-GST Billing";
+      $("topbar-subtitle").textContent = gst ? "TAX INVOICE SOFTWARE" : "ESTIMATE / BILL SOFTWARE";
+
+      updateNavActiveState();
+      updateSubscriptionBanners();
+      hydrateWorkspaceFromCache(ws.activeMode);
+
+      // Update logo safely so a branding/icon issue can never block workspace launch
+      try {
+        const effectiveUser =
+          ws.settings && ws.settings.LogoDataURL
+            ? { ...(user || {}), shopLogo: ws.settings.LogoDataURL }
+            : user;
+        applyLogoImages(getPlatformConfig(), effectiveUser);
+      } catch (_brandErr) {}
+
+      showScreen("app-shell");
+      renderActiveView();
+      syncData({ silent: true });
+    } catch (err) {
+      if (typeof console !== "undefined" && console.error) {
+        console.error("Failed to open workspace:", err);
+      }
+      showToast(`Unable to open ${mode} Billing: ${(err && err.message) || err}`, "error");
     }
-
-    // Complete isolation on switch
-    ws.activeMode = mode === "GST" ? "GST" : "NonGST";
-    ws.currentTab = "dashboard";
-    ws.selectedPartyId = null;
-    ws.settings = {};
-    ws.parties = [];
-    ws.bills = [];
-    ws.payments = [];
-    ws.notes = [];
-    ws.hasLoadedOnce = false;
-    ws.syncError = null;
-    ws.partySearch = "";
-    ws.partyFilter = "all";
-    ws.billSearch = "";
-    ws.billDateFilter = "all";
-    ws.billCustomDate = "";
-    ws.billsViewTab = "invoices";
-    ws.noteFilter = "all";
-    ws.noteSearch = "";
-    ws.draft = createEmptyDraft(ws.activeMode);
-    ws.noteDraft = null;
-
-    const shopName = (sub && sub.shopName) || (user && user.shopName) || "My Shop";
-    const gst = isGSTMode();
-    $("sidebar-shop-name").textContent = shopName;
-    $("sidebar-mode-badge").textContent = gst ? "TAX INVOICE" : "ESTIMATE / BILL";
-    $("topbar-title").textContent = gst ? "GST Billing" : "Non-GST Billing";
-    $("topbar-subtitle").textContent = gst ? "TAX INVOICE SOFTWARE" : "ESTIMATE / BILL SOFTWARE";
-    applyShopLogoElements(user && user.shopLogo);
-
-    updateNavActiveState();
-    updateSubscriptionBanners();
-    hydrateWorkspaceFromCache(ws.activeMode);
-    if (ws.settings && ws.settings.LogoDataURL) {
-      applyShopLogoElements(ws.settings.LogoDataURL);
-    }
-    showScreen("app-shell");
-    renderActiveView();
-    syncData({ silent: true });
   }
 
   function updateNavActiveState() {

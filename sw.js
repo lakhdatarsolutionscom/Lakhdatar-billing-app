@@ -4,14 +4,14 @@
    CRITICAL: NEVER caches script.google.com or script.googleusercontent.com
    ========================================================= */
 
-const CACHE_NAME = "smart-bill-pro-shell-v13";
+const CACHE_NAME = "smart-bill-pro-shell-v14";
 
 const APP_SHELL_FILES = [
   "./index.html",
   "./style.css?v=5",
-  "./app.js?v=4",
-  "./pdf.js",
-  "./admin.js?v=5"
+  "./app.js?v=6",
+  "./pdf.js?v=6",
+  "./admin.js?v=6"
 ];
 
 function isAppsScriptRequest(url) {
@@ -31,7 +31,11 @@ function getAllowedShellUrls() {
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL_FILES))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(
+        APP_SHELL_FILES.map((file) => cache.add(file).catch(() => null))
+      )
+    )
   );
   self.skipWaiting();
 });
