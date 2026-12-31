@@ -1,27 +1,19 @@
 {
-  "name": "Smart Bill Pro — GST & Non-GST Billing",
-  "short_name": "SmartBill",
-  "description": "Multi-Shop Cloud Billing SaaS with separate GST & Non-GST software, A4 PDF invoices, UPI QR codes, and party outstanding ledgers.",
-  "start_url": "./index.html",
+  "id": "./",
+  "name": "Lakhdatar Billing App",
+  "short_name": "Lakhdatar",
+  "description": "GST & Non-GST Billing, Party Outstanding & A4 PDF Software",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait-primary",
-  "background_color": "#0F172A",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
   "theme_color": "#1D4ED8",
-  "lang": "en-IN",
-  "categories": ["business", "finance", "productivity"],
+  "prefer_related_applications": false,
   "icons": [
-    {
-      "src": "./icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "./icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
-    }
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

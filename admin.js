@@ -1000,17 +1000,22 @@
       const rawHex = container.querySelector("#ps-theme-hex").value.trim();
       const pColor = /^#[0-9a-fA-F]{6}$/.test(rawHex) ? rawHex.toUpperCase() : "#1D4ED8";
       const staticManifest = {
+        id: "./",
         name: pName,
         short_name: pShort,
+        description: "GST & Non-GST Billing, Party Outstanding & A4 PDF Software",
         start_url: "./",
         scope: "./",
         display: "standalone",
         orientation: "portrait",
         background_color: "#ffffff",
         theme_color: pColor,
+        prefer_related_applications: false,
         icons: [
-          { src: "./icon-192.png", sizes: "192x192", type: "image/png", purpose: "any maskable" },
-          { src: "./icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" }
+          { src: "./icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "./icon-192.png", sizes: "192x192", type: "image/png", purpose: "maskable" },
+          { src: "./icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          { src: "./icon-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" }
         ]
       };
       const blob = new Blob([JSON.stringify(staticManifest, null, 2)], { type: "application/json" });

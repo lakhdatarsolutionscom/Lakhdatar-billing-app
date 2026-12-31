@@ -84,12 +84,40 @@
   const EYE_OFF_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
 
   /* ---------------------------------------------------------
-     RUNTIME STATE
+     RUNTIME STATE & TOP-LEVEL PWA INSTALL / SW REGISTRATION
      --------------------------------------------------------- */
   let uidSeq = 1;
   let deferredInstallPrompt = null;
   let modalLocked = false;
   let modalOnClose = null;
+
+  // Capture beforeinstallprompt & appinstalled immediately before any async API calls
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      try {
+        localStorage.removeItem("pwa_installed");
+      } catch (_e) {}
+      if (typeof updateInstallButtonVisibility === "function") {
+        updateInstallButtonVisibility();
+      }
+    });
+    window.addEventListener("appinstalled", () => {
+      try {
+        localStorage.setItem("pwa_installed", "true");
+      } catch (_e) {}
+      deferredInstallPrompt = null;
+      if (typeof updateInstallButtonVisibility === "function") {
+        updateInstallButtonVisibility();
+      }
+    });
+    window.addEventListener("load", () => {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+      }
+    });
+  }
   let renewalState = {
     selectedPlan: "yearly", // "monthly" | "yearly"
     isLocked: false,
@@ -498,7 +526,6 @@
   /* ---------------------------------------------------------
      GLOBAL ADMIN & SHOP PWA BRANDING ENGINE
      --------------------------------------------------------- */
-  let activeManifestBlobUrl = null;
   let lastBrandingSig = "";
   const pwaIconCache = new Map();
 
@@ -616,38 +643,12 @@
     });
   }
 
-  function applyManifestBlob(appName, appShortName, appThemeColor, icon192, icon512) {
-    const manifestLink = $("app-manifest");
+  // Update ONLY favicon & apple-touch-icon — NEVER replace <link rel="manifest" href="./manifest.json"> with blob: URLs
+  function applyFaviconIcons(icon192) {
     const favLink = $("app-favicon");
     const appleLink = $("app-apple-icon");
-    const baseUrl = new URL("./", window.location.href).href;
-
     if (favLink) favLink.setAttribute("href", icon192);
     if (appleLink) appleLink.setAttribute("href", icon192);
-
-    const manifestObj = {
-      id: baseUrl,
-      name: appName,
-      short_name: appShortName,
-      start_url: baseUrl,
-      scope: baseUrl,
-      display: "standalone",
-      orientation: "portrait",
-      background_color: "#ffffff",
-      theme_color: appThemeColor,
-      icons: [
-        { src: icon192, sizes: "192x192", type: "image/png", purpose: "any maskable" },
-        { src: icon512, sizes: "512x512", type: "image/png", purpose: "any maskable" }
-      ]
-    };
-
-    if (activeManifestBlobUrl) {
-      URL.revokeObjectURL(activeManifestBlobUrl);
-      activeManifestBlobUrl = null;
-    }
-    const blob = new Blob([JSON.stringify(manifestObj)], { type: "application/manifest+json" });
-    activeManifestBlobUrl = URL.createObjectURL(blob);
-    if (manifestLink) manifestLink.setAttribute("href", activeManifestBlobUrl);
   }
 
   function applyGlobalAppBranding(platformConfig = getPlatformConfig(), authUser = getAuthUser()) {
@@ -677,14 +678,14 @@
       });
       applyLogoImages(cfg, user);
 
-      // 2. Update Document Head metadata
+      // 2. Update Document Head metadata (keep static ./manifest.json untouched for native WebAPK installability)
       document.title = appName;
       const themeMeta = $("meta-theme-color");
       if (themeMeta) themeMeta.setAttribute("content", appThemeColor);
       const appleTitle = $("meta-app-title");
       if (appleTitle) appleTitle.setAttribute("content", appShortName);
 
-      // 3. Cache-keyed dynamic icon & absolute-URL Blob manifest update
+      // 3. Cache-keyed favicon / apple-touch-icon update only
       const logoKey = activeLogoSrc
         ? `${activeLogoSrc.length}:${activeLogoSrc.slice(-24)}`
         : "default";
@@ -693,21 +694,14 @@
       if (fullSig === lastBrandingSig) return;
       lastBrandingSig = fullSig;
 
-      const baseUrl = new URL("./", window.location.href).href;
       if (!activeLogoSrc) {
-        applyManifestBlob(
-          appName,
-          appShortName,
-          appThemeColor,
-          new URL("./icon-192.png", baseUrl).href,
-          new URL("./icon-512.png", baseUrl).href
-        );
+        applyFaviconIcons("./icon-192.png");
         return;
       }
 
       const cached = pwaIconCache.get(iconCacheKey);
-      if (cached && cached.icon192 && cached.icon512) {
-        applyManifestBlob(appName, appShortName, appThemeColor, cached.icon192, cached.icon512);
+      if (cached && cached.icon192) {
+        applyFaviconIcons(cached.icon192);
         return;
       }
 
@@ -716,32 +710,19 @@
       img.onload = () => {
         try {
           const icon192 = drawSquarePaddedIcon(img, 192);
-          const icon512 = drawSquarePaddedIcon(img, 512);
-          pwaIconCache.set(iconCacheKey, { icon192, icon512 });
+          pwaIconCache.set(iconCacheKey, { icon192 });
           if (lastBrandingSig === fullSig) {
-            applyManifestBlob(appName, appShortName, appThemeColor, icon192, icon512);
+            applyFaviconIcons(icon192);
           }
         } catch (_e) {
           if (lastBrandingSig === fullSig) {
-            applyManifestBlob(
-              appName,
-              appShortName,
-              appThemeColor,
-              new URL("./icon-192.png", baseUrl).href,
-              new URL("./icon-512.png", baseUrl).href
-            );
+            applyFaviconIcons("./icon-192.png");
           }
         }
       };
       img.onerror = () => {
         if (lastBrandingSig === fullSig) {
-          applyManifestBlob(
-            appName,
-            appShortName,
-            appThemeColor,
-            new URL("./icon-192.png", baseUrl).href,
-            new URL("./icon-512.png", baseUrl).href
-          );
+          applyFaviconIcons("./icon-192.png");
         }
       };
       img.src = activeLogoSrc;
@@ -1243,6 +1224,9 @@
             <strong>iPhone / iPad (Safari)</strong>
             1. Tap the <strong>Share icon</strong> at the bottom of Safari.<br/>
             2. Scroll down and tap <strong>"Add to Home Screen"</strong> &rarr; <strong>Add</strong>.
+          </div>
+          <div class="install-step-box" style="background:#EFF6FF;border-color:#BFDBFE;color:#1E3A8A;">
+            <strong>Tip:</strong> Open this link in <strong>Google Chrome on Android</strong> or <strong>Safari on iPhone</strong> — avoid WhatsApp/Instagram in-app browsers.
           </div>
           <div class="modal-actions">
             <button type="button" class="btn btn-primary" id="inst-ok">Got it</button>
@@ -6963,19 +6947,6 @@
       }
     });
 
-    // PWA install prompt & installed events
-    window.addEventListener("beforeinstallprompt", (e) => {
-      e.preventDefault();
-      deferredInstallPrompt = e;
-      updateInstallButtonVisibility();
-    });
-    window.addEventListener("appinstalled", () => {
-      try {
-        localStorage.setItem("pwa_installed", "true");
-      } catch (_e) {}
-      deferredInstallPrompt = null;
-      updateInstallButtonVisibility();
-    });
     if (typeof window.matchMedia === "function") {
       try {
         const mq = window.matchMedia("(display-mode: standalone)");
@@ -6986,18 +6957,11 @@
     }
   }
 
-  function registerServiceWorker() {
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
-    }
-  }
-
   function bootstrap() {
     const bootCfg = getPlatformConfig();
     applyPlatformConfigToUI(bootCfg);
     applyGlobalAppBranding(bootCfg, getAuthUser());
     bindStaticEvents();
-    registerServiceWorker();
     fetchPublicConfig();
 
     const token = getAuthToken();
