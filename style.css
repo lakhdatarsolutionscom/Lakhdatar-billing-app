@@ -3934,3 +3934,36 @@ a {
     grid-template-columns: 1fr;
   }
 }
+
+/* Single Login-Page-Only Install App Button */
+.login-install-wrap {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--slate-200);
+  display: flex;
+  justify-content: center;
+}
+.login-install-wrap.hidden {
+  display: none !important;
+}
+.btn-login-install {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: 1.5px solid var(--blue-border);
+  background: var(--blue-soft);
+  color: var(--blue-dark);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.btn-login-install:hover {
+  background: #DBEAFE;
+  border-color: var(--blue);
+}

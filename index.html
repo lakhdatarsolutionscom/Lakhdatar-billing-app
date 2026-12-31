@@ -24,7 +24,7 @@
   />
 
   <!-- Core Stylesheet -->
-  <link rel="stylesheet" href="./style.css?v=5" />
+  <link rel="stylesheet" href="./style.css?v=7" />
 
   <!-- Reliable CDN libraries for Vector A4 PDF (jsPDF + AutoTable) & UPI QR generation -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
@@ -33,8 +33,8 @@
 
   <!-- App Modules (strictly relative paths) -->
   <script src="./pdf.js?v=6" defer></script>
-  <script src="./admin.js?v=6" defer></script>
-  <script src="./app.js?v=6" defer></script>
+  <script src="./admin.js?v=7" defer></script>
+  <script src="./app.js?v=7" defer></script>
 </head>
 <body data-mode="">
 
@@ -51,14 +51,6 @@
             <span class="brand-tag">GST &amp; Non-GST Cloud Billing</span>
           </div>
         </a>
-        <button type="button" id="landing-install-btn" class="btn-nav-install">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="7 10 12 15 17 10"/>
-            <line x1="12" y1="15" x2="12" y2="3"/>
-          </svg>
-          <span>Install App</span>
-        </button>
       </div>
     </header>
 
@@ -139,6 +131,16 @@
               <p class="auth-switch-hint">
                 New shop owner? <button type="button" class="link-inline" data-auth-tab="signup">Start your <span data-trial-days>7</span>-day free trial</button>
               </p>
+              <div id="login-install-wrap" class="login-install-wrap hidden">
+                <button type="button" id="login-install-btn" class="btn-login-install">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="7 10 12 15 17 10"/>
+                    <line x1="12" y1="15" x2="12" y2="3"/>
+                  </svg>
+                  <span>Install App</span>
+                </button>
+              </div>
             </form>
 
             <!-- Signup Form -->
@@ -347,12 +349,9 @@
     <footer class="landing-footer">
       <div class="container landing-footer-inner">
         <span>&copy; <span id="footer-year">2026</span> <strong data-platform-name>Smart Bill Pro</strong>. Cloud Billing for Indian Shops.</span>
-        <div class="footer-actions-row">
-          <button type="button" id="footer-install-btn" class="btn btn-secondary btn-sm">Install App</button>
-          <a id="landing-support-link" href="#" target="_blank" rel="noopener noreferrer" class="footer-wa-link">
-            WhatsApp Support
-          </a>
-        </div>
+        <a id="landing-support-link" href="#" target="_blank" rel="noopener noreferrer" class="footer-wa-link">
+          WhatsApp Support
+        </a>
       </div>
     </footer>
   </div>
@@ -565,9 +564,6 @@
           <button type="button" id="btn-backup-restore" class="btn btn-secondary btn-sm">
             Backup &amp; Restore
           </button>
-          <button type="button" id="btn-install-app" class="btn btn-secondary btn-sm">
-            Install App
-          </button>
           <button type="button" id="btn-change-password" class="btn btn-secondary btn-sm">
             Change Password
           </button>
@@ -649,9 +645,6 @@
         <div class="admin-header-actions">
           <button type="button" id="admin-refresh-btn" class="btn-admin-gold">
             Refresh
-          </button>
-          <button type="button" id="admin-install-btn" class="btn-admin-ghost">
-            Install App
           </button>
           <button type="button" id="admin-password-btn" class="btn-admin-ghost">
             Change Password

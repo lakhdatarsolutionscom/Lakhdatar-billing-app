@@ -1111,11 +1111,6 @@
         else render();
       });
     }
-    const installBtn = getEl("admin-install-btn");
-    if (installBtn && !installBtn.dataset.bound) {
-      installBtn.dataset.bound = "1";
-      installBtn.addEventListener("click", () => app().openInstallAppModal());
-    }
     const pwdBtn = getEl("admin-password-btn");
     if (pwdBtn && !pwdBtn.dataset.bound) {
       pwdBtn.dataset.bound = "1";

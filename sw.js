@@ -4,14 +4,14 @@
    CRITICAL: NEVER caches script.google.com or script.googleusercontent.com
    ========================================================= */
 
-const CACHE_NAME = "smart-bill-pro-shell-v14";
+const CACHE_NAME = "smart-bill-pro-shell-v15";
 
 const APP_SHELL_FILES = [
   "./index.html",
-  "./style.css?v=5",
-  "./app.js?v=6",
+  "./style.css?v=7",
+  "./app.js?v=7",
   "./pdf.js?v=6",
-  "./admin.js?v=6"
+  "./admin.js?v=7"
 ];
 
 function isAppsScriptRequest(url) {

@@ -961,6 +961,7 @@
       document.body.setAttribute("data-mode", "");
       if (themeMeta) themeMeta.setAttribute("content", appTheme);
     }
+    updateInstallButtonVisibility();
     window.scrollTo({ top: 0, behavior: "instant" });
   }
 
@@ -1166,19 +1167,55 @@
   }
 
   /* ---------------------------------------------------------
-     PWA INSTALL HANDLER
+     PWA INSTALL HANDLER (LOGIN PAGE ONLY + HIDE WHEN INSTALLED)
      --------------------------------------------------------- */
+  function isAppInstalled() {
+    const hasMM = typeof window.matchMedia === "function";
+    const isStandalone =
+      (hasMM &&
+        (window.matchMedia("(display-mode: standalone)").matches ||
+          window.matchMedia("(display-mode: fullscreen)").matches ||
+          window.matchMedia("(display-mode: minimal-ui)").matches)) ||
+      window.navigator.standalone === true;
+    return isStandalone || localStorage.getItem("pwa_installed") === "true";
+  }
+
+  function updateInstallButtonVisibility() {
+    const wrap = $("login-install-wrap");
+    if (!wrap) return;
+    const landing = $("landing-screen");
+    const loginForm = $("login-form");
+    const onLoginPage = Boolean(
+      landing &&
+        !landing.classList.contains("hidden") &&
+        loginForm &&
+        !loginForm.classList.contains("hidden")
+    );
+    const shouldShow = onLoginPage && !isAppInstalled();
+    wrap.classList.toggle("hidden", !shouldShow);
+  }
+
   function openInstallAppModal() {
+    if (isAppInstalled()) {
+      updateInstallButtonVisibility();
+      return;
+    }
     if (deferredInstallPrompt) {
       deferredInstallPrompt.prompt();
       deferredInstallPrompt.userChoice
         .then((choice) => {
           if (choice && choice.outcome === "accepted") {
+            try {
+              localStorage.setItem("pwa_installed", "true");
+            } catch (_e) {}
             showToast("App installed on your device!", "success");
           }
           deferredInstallPrompt = null;
+          updateInstallButtonVisibility();
         })
-        .catch(() => {});
+        .catch(() => {
+          updateInstallButtonVisibility();
+        });
       return;
     }
 
@@ -1594,6 +1631,7 @@
     $("tab-btn-signup").setAttribute("aria-selected", String(isSignup));
     $("login-form").classList.toggle("hidden", isSignup);
     $("signup-form").classList.toggle("hidden", !isSignup);
+    updateInstallButtonVisibility();
   }
 
   async function handleLoginSubmit(e) {
@@ -6829,11 +6867,9 @@
     $("login-form").addEventListener("submit", handleLoginSubmit);
     $("signup-form").addEventListener("submit", handleSignupSubmit);
 
-    // PWA Install buttons
-    $("landing-install-btn").addEventListener("click", openInstallAppModal);
-    const footerInstallBtn = $("footer-install-btn");
-    if (footerInstallBtn) footerInstallBtn.addEventListener("click", openInstallAppModal);
-    $("btn-install-app").addEventListener("click", openInstallAppModal);
+    // PWA Install button (Login page only)
+    const loginInstallBtn = $("login-install-btn");
+    if (loginInstallBtn) loginInstallBtn.addEventListener("click", openInstallAppModal);
 
     // Blocked screen actions
     $("blocked-refresh-btn").addEventListener("click", (e) =>
@@ -6927,11 +6963,27 @@
       }
     });
 
-    // PWA install prompt event
+    // PWA install prompt & installed events
     window.addEventListener("beforeinstallprompt", (e) => {
       e.preventDefault();
       deferredInstallPrompt = e;
+      updateInstallButtonVisibility();
     });
+    window.addEventListener("appinstalled", () => {
+      try {
+        localStorage.setItem("pwa_installed", "true");
+      } catch (_e) {}
+      deferredInstallPrompt = null;
+      updateInstallButtonVisibility();
+    });
+    if (typeof window.matchMedia === "function") {
+      try {
+        const mq = window.matchMedia("(display-mode: standalone)");
+        if (mq && typeof mq.addEventListener === "function") {
+          mq.addEventListener("change", () => updateInstallButtonVisibility());
+        }
+      } catch (_e) {}
+    }
   }
 
   function registerServiceWorker() {
@@ -6956,6 +7008,7 @@
     } else {
       showScreen("landing-screen");
     }
+    updateInstallButtonVisibility();
   }
 
   // Expose safe bridge for admin.js
@@ -6979,6 +7032,7 @@
     inspectBackupJson,
     renderBackupPreviewHtml,
     openInstallAppModal,
+    isAppInstalled,
     openChangePasswordModal,
     handleLogout,
     openModal,
