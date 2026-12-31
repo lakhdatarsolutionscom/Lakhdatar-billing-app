@@ -134,30 +134,41 @@
     }
   }
 
-  async function updateShop(shopId, payload, successMsg, triggerBtn) {
-    if (triggerBtn) {
-      triggerBtn.disabled = true;
-      triggerBtn.dataset.origHtml = triggerBtn.innerHTML;
-      triggerBtn.innerHTML = `<span class="spinner spinner-blue"></span>`;
-    }
+  function getTodayIST() {
     try {
-      const bodyData = { shopId, ...payload };
-      await app().apiPost("adminUpdateShop", bodyData);
-      app().showToast(successMsg || "Shop updated successfully!", "success");
-      await loadShops({ silent: true });
-    } catch (err) {
-      if (err && (err.isAuthLock || err.isUnauthorized)) return;
-      app().showToast((err && err.message) || "Failed to update shop.", "error");
-      if (triggerBtn && triggerBtn.isConnected) {
-        triggerBtn.disabled = false;
-        triggerBtn.innerHTML = triggerBtn.dataset.origHtml || "Retry";
-      }
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+      }).formatToParts(new Date());
+      const y = parts.find((p) => p.type === "year").value;
+      const m = parts.find((p) => p.type === "month").value;
+      const d = parts.find((p) => p.type === "day").value;
+      return `${y}-${m}-${d}`;
+    } catch (_e) {
+      // Manual IST (+05:30) fallback if Intl timeZone is unavailable
+      const ist = new Date(Date.now() + 330 * 60000);
+      return ist.toISOString().slice(0, 10);
     }
   }
 
+  function addDaysUTC(dateISO, days) {
+    const [y, m, d] = dateISO.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  }
+
+  function fmtDDMMYYYY(iso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return "Not set";
+    const [y, m, d] = iso.slice(0, 10).split("-");
+    return `${d}/${m}/${y}`;
+  }
+
   function openEditShopModal(shop) {
-    const isBlocked = shop.bucket === "blocked";
-    const statusVal = isBlocked ? "Blocked" : "Active";
+    const origExpiry = String(shop.expiryDate || "").trim();
+    const origPlan = String(shop.planName || "").trim();
+    const origStatus = shop.bucket === "blocked" ? "Blocked" : "Active";
+
     const body = app().openModal({
       title: `Edit Shop — ${shop.shopName}`,
       bodyHtml: `
@@ -167,23 +178,33 @@
             <span class="text-muted">ID: ${esc(shop.shopId || "—")} &bull; User: ${esc(shop.username || "—")} &bull; Phone: ${esc(shop.phone || "—")}</span>
           </div>
 
+          <div class="draft-extend-box">
+            <div class="draft-extend-head">Quick Extend (Draft Only)</div>
+            <div class="draft-extend-btns">
+              <button type="button" class="btn btn-outline-blue btn-sm" id="ae-ext-month">+1 Month</button>
+              <button type="button" class="btn btn-emerald btn-sm" id="ae-ext-year">+1 Year</button>
+              <button type="button" class="btn btn-secondary btn-sm draft-reset-btn" id="ae-ext-reset">Reset</button>
+            </div>
+            <div id="ae-draft-notice" class="draft-preview-notice hidden" role="status"></div>
+          </div>
+
           <div class="form-row-2">
             <div class="form-field">
-              <label for="ae-expiry">Custom Expiry Date</label>
-              <input id="ae-expiry" type="date" class="input" value="${esc(shop.expiryDate)}" />
+              <label for="ae-expiry">Expiry Date</label>
+              <input id="ae-expiry" type="date" class="input" value="${esc(origExpiry)}" />
             </div>
             <div class="form-field">
-              <label for="ae-status">Account Status</label>
+              <label for="ae-status">Status</label>
               <select id="ae-status" class="select">
-                <option value="Active" ${statusVal === "Active" ? "selected" : ""}>Active</option>
-                <option value="Blocked" ${statusVal === "Blocked" ? "selected" : ""}>Blocked</option>
+                <option value="Active" ${origStatus === "Active" ? "selected" : ""}>Active</option>
+                <option value="Blocked" ${origStatus === "Blocked" ? "selected" : ""}>Blocked</option>
               </select>
             </div>
           </div>
 
           <div class="form-field">
             <label for="ae-plan">Plan Name</label>
-            <input id="ae-plan" type="text" class="input" list="ae-plan-presets" value="${esc(shop.planName)}" placeholder="e.g. Monthly Plan, Yearly Plan, Free Trial" />
+            <input id="ae-plan" type="text" class="input" list="ae-plan-presets" value="${esc(origPlan)}" placeholder="e.g. Monthly Plan, Yearly Plan, Free Trial" />
             <datalist id="ae-plan-presets">
               <option value="Free Trial"></option>
               <option value="Monthly Plan"></option>
@@ -193,7 +214,7 @@
           </div>
 
           <div class="form-field">
-            <label for="ae-password">Reset Password <span class="label-hint">(optional — leave blank to keep current)</span></label>
+            <label for="ae-password">New Password <span class="label-hint">(optional — leave blank to keep current)</span></label>
             <div class="pwd-wrap">
               <input id="ae-password" type="password" class="input input-pwd" placeholder="Enter new password (min 6 chars)" autocomplete="new-password" />
               <button type="button" class="pwd-toggle" data-toggle-pwd="ae-password" aria-label="Show password" aria-pressed="false">${app().getEyeIconHtml(false)}</button>
@@ -210,30 +231,106 @@
       `
     });
 
+    const expiryInp = body.querySelector("#ae-expiry");
+    const planInp = body.querySelector("#ae-plan");
+    const statusSel = body.querySelector("#ae-status");
+    const pwdInp = body.querySelector("#ae-password");
+    const resetBtn = body.querySelector("#ae-ext-reset");
+    const noticeEl = body.querySelector("#ae-draft-notice");
+
+    function refreshDraftNotice() {
+      const curExpiry = expiryInp.value.trim();
+      const curPlan = planInp.value.trim();
+      const curStatus = statusSel.value;
+      const curPwd = pwdInp.value;
+
+      const expiryChanged = curExpiry !== origExpiry;
+      const planChanged = curPlan !== origPlan;
+      const statusChanged = curStatus !== origStatus;
+      const pwdChanged = curPwd.length > 0;
+      const hasAnyChange = expiryChanged || planChanged || statusChanged || pwdChanged;
+
+      resetBtn.classList.toggle("has-changes", hasAnyChange);
+      if (!hasAnyChange) {
+        noticeEl.classList.add("hidden");
+        noticeEl.textContent = "";
+        return;
+      }
+
+      const parts = [];
+      if (expiryChanged) {
+        parts.push(
+          `Expiry will change from ${fmtDDMMYYYY(origExpiry)} to ${fmtDDMMYYYY(curExpiry)}${curPlan ? ` (${curPlan})` : ""}`
+        );
+      } else if (planChanged) {
+        parts.push(`Plan will change from "${origPlan || "None"}" to "${curPlan || "None"}"`);
+      }
+      if (statusChanged) {
+        parts.push(`Status: ${origStatus} → ${curStatus}`);
+      }
+      if (pwdChanged) {
+        parts.push("New password will be set");
+      }
+      noticeEl.textContent = `Unsaved draft: ${parts.join(" · ")}. Click Save Changes to apply.`;
+      noticeEl.classList.remove("hidden");
+    }
+
+    function applyQuickExtend(days, nextPlan) {
+      const curExp = expiryInp.value.trim();
+      const today = getTodayIST();
+      const baseDate = curExp && curExp >= today ? curExp : today;
+      const nextDate = addDaysUTC(baseDate, days);
+      expiryInp.value = nextDate;
+      planInp.value = nextPlan;
+      statusSel.value = "Active";
+      refreshDraftNotice();
+    }
+
+    body.querySelector("#ae-ext-month").addEventListener("click", () =>
+      applyQuickExtend(30, "Monthly Plan")
+    );
+    body.querySelector("#ae-ext-year").addEventListener("click", () =>
+      applyQuickExtend(365, "Yearly Plan")
+    );
+    resetBtn.addEventListener("click", () => {
+      expiryInp.value = origExpiry;
+      planInp.value = origPlan;
+      statusSel.value = origStatus;
+      refreshDraftNotice();
+    });
+
+    expiryInp.addEventListener("input", refreshDraftNotice);
+    expiryInp.addEventListener("change", refreshDraftNotice);
+    planInp.addEventListener("input", refreshDraftNotice);
+    statusSel.addEventListener("change", refreshDraftNotice);
+    pwdInp.addEventListener("input", refreshDraftNotice);
+
     body.querySelector("#ae-cancel").addEventListener("click", () => app().closeModal(false));
+
     const form = body.querySelector("#admin-edit-shop-form");
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const errEl = body.querySelector("#ae-error");
       errEl.classList.add("hidden");
 
-      const expiryDate = body.querySelector("#ae-expiry").value.trim();
-      const status = body.querySelector("#ae-status").value;
-      const planName = body.querySelector("#ae-plan").value.trim() || shop.planName;
-      const newPassword = body.querySelector("#ae-password").value;
+      const expiryDate = expiryInp.value.trim();
+      const status = statusSel.value;
+      const planName = planInp.value.trim() || origPlan;
+      const newPassword = pwdInp.value;
 
       if (newPassword && newPassword.length < 6) {
-        errEl.textContent = "Reset password must be at least 6 characters.";
+        errEl.textContent = "New password must be at least 6 characters.";
         errEl.classList.remove("hidden");
         return;
       }
 
+      // Strictly NO extendDays field — expiryDate already reflects final calculated date
       const payload = {
         shopId: shop.shopId,
+        expiryDate,
         planName,
         status
       };
-      if (expiryDate) payload.expiryDate = expiryDate;
       if (newPassword) payload.newPassword = newPassword;
 
       const saveBtn = body.querySelector("#ae-save");
@@ -246,7 +343,7 @@
         app().setModalLocked(false);
         app().closeModal(true);
         app().showToast(
-          newPassword ? "Shop updated & password reset!" : "Shop details updated!",
+          newPassword ? "Shop updated & password reset!" : "Shop changes saved successfully!",
           "success"
         );
         await loadShops({ silent: true });
@@ -355,10 +452,8 @@
             }
 
             <div class="shop-card-actions">
-              <button type="button" class="btn btn-outline-blue btn-sm" data-admin-action="extend30" data-shop-id="${esc(s.shopId)}">+1 Month</button>
-              <button type="button" class="btn btn-emerald btn-sm" data-admin-action="extend365" data-shop-id="${esc(s.shopId)}">+1 Year</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-admin-action="edit" data-shop-id="${esc(s.shopId)}">Edit / Reset Pass</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-admin-action="restore" data-shop-id="${esc(s.shopId)}">Restore Backup</button>
+              <button type="button" class="btn btn-primary btn-sm" data-admin-action="edit" data-shop-id="${esc(s.shopId)}">Edit / Reset Pass</button>
+              <button type="button" class="btn btn-outline-blue btn-sm" data-admin-action="restore" data-shop-id="${esc(s.shopId)}">Restore Backup</button>
             </div>
           </article>
         `;
@@ -451,21 +546,7 @@
         const shop = adminState.shops.find((s) => s.shopId === shopId);
         if (!shop) return;
         const act = btn.dataset.adminAction;
-        if (act === "extend30") {
-          updateShop(
-            shop.shopId,
-            { extendDays: 30, planName: "Monthly Plan", status: "Active" },
-            `${shop.shopName} extended by +1 Month!`,
-            btn
-          );
-        } else if (act === "extend365") {
-          updateShop(
-            shop.shopId,
-            { extendDays: 365, planName: "Yearly Plan", status: "Active" },
-            `${shop.shopName} extended by +1 Year!`,
-            btn
-          );
-        } else if (act === "edit") {
+        if (act === "edit") {
           openEditShopModal(shop);
         } else if (act === "restore") {
           openAdminRestoreModal(shop);
@@ -618,6 +699,13 @@
 
   function renderSettingsTab(container) {
     const cfg = app().getPlatformConfig();
+    let currentPlatformLogo = String(cfg.PlatformLogoDataURL || "").trim();
+    const initThemeColor = /^#[0-9a-fA-F]{6}$/.test(String(cfg.AppThemeColor || ""))
+      ? String(cfg.AppThemeColor).toUpperCase()
+      : "#1D4ED8";
+    const initShortName = String(cfg.AppShortName || cfg.PlatformName || "Smart Bill").slice(0, 12);
+    const initUseAdminPwa = String(cfg.UseAdminBrandingForPWA || "Yes").toLowerCase() === "no" ? "No" : "Yes";
+
     container.innerHTML = `
       <div class="admin-settings-grid">
         <div class="card">
@@ -626,10 +714,57 @@
             <span class="badge badge-warning">Live Public Config</span>
           </div>
           <form id="admin-platform-form" class="form-grid" novalidate>
-            <div class="form-field">
-              <label for="ps-name">Platform Name *</label>
-              <input id="ps-name" type="text" class="input" value="${esc(cfg.PlatformName)}" required />
+            <div class="settings-section-label" style="border-top:none;padding-top:0;margin-top:0;color:#1D4ED8;">App Name, Logo &amp; Install Branding</div>
+
+            <div class="form-row-2">
+              <div class="form-field">
+                <label for="ps-name">Full App Name (PlatformName) *</label>
+                <input id="ps-name" type="text" class="input" value="${esc(cfg.PlatformName)}" required />
+              </div>
+              <div class="form-field">
+                <label for="ps-short-name">App Short Name <span class="label-hint">(max 12 chars)</span></label>
+                <input id="ps-short-name" type="text" maxlength="12" class="input" value="${esc(initShortName)}" placeholder="Smart Bill" />
+              </div>
             </div>
+
+            <div class="form-row-2">
+              <div class="form-field">
+                <label for="ps-theme-hex">App Theme Color</label>
+                <div class="color-picker-row">
+                  <input id="ps-theme-picker" type="color" value="${esc(initThemeColor)}" aria-label="Theme color picker" />
+                  <input id="ps-theme-hex" type="text" maxlength="7" class="input" value="${esc(initThemeColor)}" placeholder="#1D4ED8" />
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="ps-use-admin-pwa">Install App Branding</label>
+                <select id="ps-use-admin-pwa" class="select">
+                  <option value="Yes" ${initUseAdminPwa === "Yes" ? "selected" : ""}>Yes — Use Admin App Branding for All</option>
+                  <option value="No" ${initUseAdminPwa === "No" ? "selected" : ""}>No — Shops with Logo Use Own Shortcut</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <label>App Logo <span class="label-hint">(auto-resized square 220&times;220, &lt; 35KB)</span></label>
+              <div class="logo-upload-box">
+                <div class="logo-preview-frame" id="ps-logo-preview">
+                  ${currentPlatformLogo ? `<img src="${esc(currentPlatformLogo)}" alt="App Logo" />` : `<span>No Logo</span>`}
+                </div>
+                <div class="logo-upload-controls">
+                  <div class="logo-upload-btns">
+                    <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0;">
+                      Upload App Logo
+                      <input id="ps-logo-input" type="file" accept="image/*" class="hidden" />
+                    </label>
+                    <button type="button" class="btn btn-danger-soft btn-sm ${currentPlatformLogo ? "" : "hidden"}" id="ps-logo-remove">Remove Logo</button>
+                  </div>
+                  <span class="logo-meta-note" id="ps-logo-meta">${currentPlatformLogo ? `Saved (${(currentPlatformLogo.length / 1024).toFixed(1)} KB)` : "PNG or JPG — updates header, favicon &amp; PWA icon"}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-section-label">UPI Payment &amp; Pricing</div>
+
             <div class="form-row-2">
               <div class="form-field">
                 <label for="ps-upi">Owner UPI ID *</label>
@@ -685,13 +820,36 @@
               Save Platform Settings
             </button>
           </form>
+
+          <div class="pwa-pack-box">
+            <h3>Static GitHub Pages PWA Pack</h3>
+            <div class="pwa-pack-btns">
+              <button type="button" class="btn btn-secondary btn-sm" id="ps-dl-192">Download icon-192.png</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="ps-dl-512">Download icon-512.png</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="ps-dl-manifest">Download manifest.json</button>
+            </div>
+            <p class="pwa-pack-note">
+              Optional: Replace these 3 files in your GitHub repo if you want Android Chrome's native WebAPK installer to show your new icon even before JavaScript loads.
+            </p>
+          </div>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <h3>Live Pricing &amp; PDF Footer Preview</h3>
+            <h3>Live Branding, Pricing &amp; PDF Preview</h3>
           </div>
           <div style="display:flex;flex-direction:column;gap:12px;">
+            <div class="admin-icon-preview-box">
+              <img id="ps-prev-logo" src="${esc(currentPlatformLogo || "./icon-192.png")}" alt="Install Icon Preview" class="platform-logo-img" />
+              <div style="min-width:0;">
+                <div style="font-size:11px;font-weight:800;color:#64748B;letter-spacing:0.04em;">HOME SCREEN ICON PREVIEW</div>
+                <strong id="ps-prev-short" style="font-size:15px;color:#0F172A;">${esc(initShortName)}</strong>
+                <div style="font-size:12px;color:#475569;margin-top:2px;">
+                  <span class="admin-theme-dot" id="ps-prev-color-dot" style="background:${esc(initThemeColor)};"></span>
+                  <span id="ps-prev-color-hex">${esc(initThemeColor)}</span>
+                </div>
+              </div>
+            </div>
             <div style="padding:14px;border-radius:12px;background:#0F172A;color:#FFFFFF;">
               <div style="font-size:11px;color:#FCD34D;font-weight:800;letter-spacing:0.05em;">WEBSITE BRANDING</div>
               <div id="ps-prev-name" style="font-size:20px;font-weight:800;margin-top:2px;">${esc(cfg.PlatformName)}</div>
@@ -738,6 +896,7 @@
       }
     };
     bindPreview("ps-name", "ps-prev-name");
+    bindPreview("ps-short-name", "ps-prev-short", "Smart Bill");
     bindPreview("ps-trial", "ps-prev-trial");
     bindPreview("ps-monthly", "ps-prev-mo");
     bindPreview("ps-yearly", "ps-prev-yr");
@@ -746,6 +905,120 @@
     bindPreview("ps-wa", "ps-prev-wa");
     bindPreview("ps-powered-by", "ps-prev-powered", "—");
     bindPreview("ps-website-url", "ps-prev-web", "No website QR URL set");
+
+    // Color picker <-> Hex text bidirectional sync
+    const colorPicker = container.querySelector("#ps-theme-picker");
+    const colorHex = container.querySelector("#ps-theme-hex");
+    const colorDot = container.querySelector("#ps-prev-color-dot");
+    const colorHexPrev = container.querySelector("#ps-prev-color-hex");
+    const syncColorUI = (hex) => {
+      const clean = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex.toUpperCase() : "#1D4ED8";
+      if (colorDot) colorDot.style.background = clean;
+      if (colorHexPrev) colorHexPrev.textContent = clean;
+    };
+    colorPicker.addEventListener("input", () => {
+      const val = colorPicker.value.toUpperCase();
+      colorHex.value = val;
+      syncColorUI(val);
+    });
+    colorHex.addEventListener("input", () => {
+      let val = colorHex.value.trim();
+      if (/^[0-9a-fA-F]{6}$/.test(val)) val = `#${val}`;
+      if (/^#[0-9a-fA-F]{6}$/.test(val)) {
+        colorPicker.value = val.toUpperCase();
+        syncColorUI(val);
+      }
+    });
+
+    // App Logo Uploader (square 220x220, strictly < 35KB)
+    const logoInput = container.querySelector("#ps-logo-input");
+    const logoPreview = container.querySelector("#ps-logo-preview");
+    const logoPrevSide = container.querySelector("#ps-prev-logo");
+    const logoMeta = container.querySelector("#ps-logo-meta");
+    const logoRemoveBtn = container.querySelector("#ps-logo-remove");
+
+    logoInput.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      logoMeta.textContent = "Resizing & compressing to 220×220...";
+      try {
+        const dataUrl = await app().compressPlatformLogoFile(file);
+        currentPlatformLogo = dataUrl;
+        logoPreview.innerHTML = `<img src="${esc(dataUrl)}" alt="App Logo" />`;
+        if (logoPrevSide) logoPrevSide.src = dataUrl;
+        logoRemoveBtn.classList.remove("hidden");
+        logoMeta.textContent = `Ready (${(dataUrl.length / 1024).toFixed(1)} KB) — click Save Platform Settings`;
+      } catch (err) {
+        logoMeta.textContent = (err && err.message) || "Failed to process logo.";
+        app().showToast((err && err.message) || "Failed to process app logo.", "error");
+      } finally {
+        logoInput.value = "";
+      }
+    });
+
+    logoRemoveBtn.addEventListener("click", () => {
+      currentPlatformLogo = "";
+      logoPreview.innerHTML = `<span>No Logo</span>`;
+      if (logoPrevSide) logoPrevSide.src = "./icon-192.png";
+      logoRemoveBtn.classList.add("hidden");
+      logoMeta.textContent = "Logo removed — click Save Platform Settings to apply";
+    });
+
+    // Static GitHub Pages PWA Pack Downloads
+    const triggerDownloadHref = (href, filename) => {
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    };
+    const downloadPngIcon = async (size, filename, btn) => {
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Generating...";
+      try {
+        const dataUrl = await app().renderSquareIconDataUrl(currentPlatformLogo || "./icon-192.png", size);
+        triggerDownloadHref(dataUrl, filename);
+        app().showToast(`Downloaded ${filename}`, "success");
+      } catch (err) {
+        app().showToast((err && err.message) || `Failed to generate ${filename}.`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    };
+    container.querySelector("#ps-dl-192").addEventListener("click", (e) =>
+      downloadPngIcon(192, "icon-192.png", e.currentTarget)
+    );
+    container.querySelector("#ps-dl-512").addEventListener("click", (e) =>
+      downloadPngIcon(512, "icon-512.png", e.currentTarget)
+    );
+    container.querySelector("#ps-dl-manifest").addEventListener("click", () => {
+      const pName = container.querySelector("#ps-name").value.trim() || cfg.PlatformName;
+      const pShort = (container.querySelector("#ps-short-name").value.trim() || pName).slice(0, 12);
+      const rawHex = container.querySelector("#ps-theme-hex").value.trim();
+      const pColor = /^#[0-9a-fA-F]{6}$/.test(rawHex) ? rawHex.toUpperCase() : "#1D4ED8";
+      const staticManifest = {
+        name: pName,
+        short_name: pShort,
+        start_url: "./",
+        scope: "./",
+        display: "standalone",
+        orientation: "portrait",
+        background_color: "#ffffff",
+        theme_color: pColor,
+        icons: [
+          { src: "./icon-192.png", sizes: "192x192", type: "image/png", purpose: "any maskable" },
+          { src: "./icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" }
+        ]
+      };
+      const blob = new Blob([JSON.stringify(staticManifest, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      triggerDownloadHref(url, "manifest.json");
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      app().showToast("Downloaded manifest.json", "success");
+    });
 
     const showBrandSel = container.querySelector("#ps-show-branding");
     const brandPill = container.querySelector("#ps-prev-brand-pill");
@@ -763,8 +1036,21 @@
       const errEl = container.querySelector("#ps-error");
       errEl.classList.add("hidden");
 
+      const pName = container.querySelector("#ps-name").value.trim();
+      const rawHex = container.querySelector("#ps-theme-hex").value.trim();
+      const cleanHex = /^#[0-9a-fA-F]{6}$/.test(rawHex)
+        ? rawHex.toUpperCase()
+        : /^[0-9a-fA-F]{6}$/.test(rawHex)
+        ? `#${rawHex.toUpperCase()}`
+        : "#1D4ED8";
+
       const nextCfg = {
-        PlatformName: container.querySelector("#ps-name").value.trim(),
+        PlatformName: pName,
+        AppShortName: (container.querySelector("#ps-short-name").value.trim() || pName).slice(0, 12),
+        AppThemeColor: cleanHex,
+        PlatformLogoDataURL: currentPlatformLogo,
+        UseAdminBrandingForPWA: container.querySelector("#ps-use-admin-pwa").value === "No" ? "No" : "Yes",
+        BrandingUpdatedAt: new Date().toISOString(),
         OwnerUPI: container.querySelector("#ps-upi").value.trim(),
         OwnerPayeeName: container.querySelector("#ps-payee").value.trim(),
         OwnerWhatsApp: container.querySelector("#ps-wa").value.replace(/[^\d]/g, ""),
@@ -788,9 +1074,10 @@
 
       try {
         const res = await app().apiPost("adminSavePlatformConfig", nextCfg);
-        const saved = (res && res.platformConfig) || nextCfg;
+        const saved = { ...nextCfg, ...((res && res.platformConfig) || {}) };
         app().setPlatformConfig(saved);
-        app().showToast("Platform settings saved & applied live!", "success");
+        app().applyGlobalAppBranding(saved, app().getAuthUser());
+        app().showToast("Platform settings & branding saved live!", "success");
       } catch (err) {
         if (err && (err.isAuthLock || err.isUnauthorized)) return;
         errEl.textContent = (err && err.message) || "Failed to save platform settings.";
@@ -856,8 +1143,7 @@
       return;
     }
     initAdminBindings();
-    const pName = app().getPlatformConfig().PlatformName || "Smart Bill Pro";
-    document.title = `${pName} — Master Admin Panel`;
+    app().applyGlobalAppBranding(app().getPlatformConfig(), user);
     adminState.activeTab = "shops";
     app().showScreen("admin-screen");
     loadShops();

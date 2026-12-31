@@ -4,14 +4,14 @@
    CRITICAL: NEVER caches script.google.com or script.googleusercontent.com
    ========================================================= */
 
-const CACHE_NAME = "smart-bill-pro-shell-v9";
+const CACHE_NAME = "smart-bill-pro-shell-v13";
 
 const APP_SHELL_FILES = [
   "./index.html",
-  "./style.css",
-  "./app.js",
+  "./style.css?v=5",
+  "./app.js?v=4",
   "./pdf.js",
-  "./admin.js"
+  "./admin.js?v=5"
 ];
 
 function isAppsScriptRequest(url) {
@@ -87,16 +87,15 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Network-first for static shell assets so updates deploy cleanly
+  // Network-first for HTML/CSS/JS so updates reflect immediately on mobile and desktop
   event.respondWith(
-    fetch(request)
+    fetch(request, { cache: "no-store" })
       .then((networkResponse) => {
         if (
           networkResponse &&
           networkResponse.ok &&
           networkResponse.type === "basic" &&
-          isShellAsset &&
-          !url.search
+          isShellAsset
         ) {
           const clone = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));

@@ -16,6 +16,11 @@
 
   const DEFAULT_PLATFORM_CONFIG = {
     PlatformName: "Smart Bill Pro",
+    AppShortName: "Smart Bill",
+    AppThemeColor: "#1D4ED8",
+    PlatformLogoDataURL: "",
+    UseAdminBrandingForPWA: "Yes",
+    BrandingUpdatedAt: "",
     OwnerUPI: "",
     OwnerPayeeName: "Smart Bill Pro",
     OwnerWhatsApp: "",
@@ -27,7 +32,11 @@
     ShowBrandingOnPDF: "Yes"
   };
 
-  const UNIT_PRESETS = ["NOS", "PCS", "KG", "GM", "LTR", "MTR", "BOX", "SET", "PAIR", "DOZ", "PKT", "BAG"];
+  const UNIT_PRESETS = [
+    "NOS", "PCS", "MTR", "CM", "KG", "GM", "QTL", "TON",
+    "LTR", "ML", "BOX", "PKT", "SET", "PAIR", "DZ", "BAG",
+    "ROLL", "BTL", "SQFT", "SQM", "HRS", "JOB"
+  ];
 
   const GST_RATES = [0, 5, 12, 18, 28];
 
@@ -103,8 +112,73 @@
 
   function createEmptyItem(mode) {
     return mode === "GST"
-      ? { id: uid(), name: "", hsn: "", qty: "1", unit: "NOS", rate: "", discountValue: "", discountType: "%", gstRate: "5" }
-      : { id: uid(), name: "", qty: "1", unit: "NOS", rate: "", discountValue: "", discountType: "%" };
+      ? { id: uid(), name: "", hsn: "", qty: "1", unit: "NOS", unitMode: "", customUnit: "", rate: "", discountValue: "", discountType: "%", gstRate: "5" }
+      : { id: uid(), name: "", qty: "1", unit: "NOS", unitMode: "", customUnit: "", rate: "", discountValue: "", discountType: "%" };
+  }
+
+  function resolveItemUnit(it) {
+    const raw = String((it && it.unit) || "").trim().toUpperCase();
+    const effective = raw || "NOS";
+    if (it && it.unitMode === "OTHER") {
+      return { selectVal: "OTHER", customVal: String(it.customUnit ?? raw).toUpperCase(), isCustom: true };
+    }
+    if (UNIT_PRESETS.includes(effective)) {
+      return { selectVal: effective, customVal: "", isCustom: false };
+    }
+    return { selectVal: "OTHER", customVal: effective, isCustom: true };
+  }
+
+  function renderItemUnitHtml(it, idx, fieldAttr) {
+    const u = resolveItemUnit(it);
+    return `
+      <div class="bi-field">
+        <label>Unit</label>
+        <select class="item-unit" ${fieldAttr}="unitSelect" data-idx="${idx}" aria-label="Unit">
+          ${UNIT_PRESETS.map((opt) => `<option value="${opt}" ${u.selectVal === opt ? "selected" : ""}>${opt}</option>`).join("")}
+          <option value="OTHER" ${u.selectVal === "OTHER" ? "selected" : ""}>Other (Custom)</option>
+        </select>
+        <input type="text" class="item-unit-custom ${u.isCustom ? "" : "hidden"}" ${fieldAttr}="unitCustom" data-idx="${idx}" placeholder="Enter custom unit" value="${esc(u.customVal)}" maxlength="16" style="text-transform:uppercase;margin-top:4px;" aria-label="Custom unit" />
+      </div>
+    `;
+  }
+
+  function handleItemUnitField(item, field, value, cardEl) {
+    if (field === "unitSelect") {
+      const customInp = cardEl ? cardEl.querySelector(".item-unit-custom") : null;
+      if (value === "OTHER") {
+        item.unitMode = "OTHER";
+        const fallbackCustom = String(
+          item.customUnit ||
+            (!UNIT_PRESETS.includes(String(item.unit || "").trim().toUpperCase()) ? item.unit : "")
+        )
+          .trim()
+          .toUpperCase();
+        item.customUnit = fallbackCustom;
+        item.unit = fallbackCustom;
+        if (customInp) {
+          customInp.classList.remove("hidden");
+          customInp.value = fallbackCustom;
+          customInp.focus();
+        }
+      } else {
+        item.unitMode = "";
+        item.customUnit = "";
+        item.unit = value;
+        if (customInp) {
+          customInp.classList.add("hidden");
+          customInp.value = "";
+        }
+      }
+      return true;
+    }
+    if (field === "unitCustom") {
+      const clean = String(value || "").toUpperCase();
+      item.unitMode = "OTHER";
+      item.customUnit = clean;
+      item.unit = clean.trim();
+      return true;
+    }
+    return false;
   }
 
   function createEmptyDraft(mode) {
@@ -341,6 +415,13 @@
     return { ...DEFAULT_PLATFORM_CONFIG, ...(saved || {}) };
   }
 
+  function sanitizeThemeColor(val) {
+    const s = String(val || "").trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toUpperCase();
+    if (/^[0-9a-fA-F]{6}$/.test(s)) return `#${s.toUpperCase()}`;
+    return "#1D4ED8";
+  }
+
   function normalizePlatformConfig(raw) {
     if (!raw || typeof raw !== "object") return getPlatformConfig();
     const rawShow = raw.ShowBrandingOnPDF ?? raw.showBrandingOnPDF ?? raw.showBrandingOnPdf;
@@ -348,9 +429,27 @@
     if (rawShow === false || String(rawShow || "").trim().toLowerCase() === "no" || String(rawShow || "").trim().toLowerCase() === "false") {
       showBrand = "No";
     }
+    const rawUseAdminPwa = raw.UseAdminBrandingForPWA ?? raw.useAdminBrandingForPWA ?? raw.useAdminBrandingForPwa;
+    let useAdminPwa = "Yes";
+    if (
+      rawUseAdminPwa === false ||
+      String(rawUseAdminPwa || "").trim().toLowerCase() === "no" ||
+      String(rawUseAdminPwa || "").trim().toLowerCase() === "false"
+    ) {
+      useAdminPwa = "No";
+    }
     const platformName = String(raw.PlatformName || raw.platformName || DEFAULT_PLATFORM_CONFIG.PlatformName).trim();
+    const shortNameRaw = String(raw.AppShortName ?? raw.appShortName ?? "").trim();
+    const appShortName = (shortNameRaw || platformName).slice(0, 12);
+    const appThemeColor = sanitizeThemeColor(raw.AppThemeColor ?? raw.appThemeColor ?? DEFAULT_PLATFORM_CONFIG.AppThemeColor);
+    const platformLogo = String(raw.PlatformLogoDataURL ?? raw.platformLogoDataURL ?? raw.platformLogoDataUrl ?? "").trim();
     return {
       PlatformName: platformName,
+      AppShortName: appShortName,
+      AppThemeColor: appThemeColor,
+      PlatformLogoDataURL: platformLogo,
+      UseAdminBrandingForPWA: useAdminPwa,
+      BrandingUpdatedAt: String(raw.BrandingUpdatedAt ?? raw.brandingUpdatedAt ?? "").trim(),
       OwnerUPI: String(raw.OwnerUPI || raw.ownerUPI || raw.ownerUpi || "").trim(),
       OwnerPayeeName: String(raw.OwnerPayeeName || raw.ownerPayeeName || platformName || DEFAULT_PLATFORM_CONFIG.OwnerPayeeName).trim(),
       OwnerWhatsApp: String(raw.OwnerWhatsApp || raw.ownerWhatsApp || "").replace(/\D/g, ""),
@@ -369,6 +468,7 @@
     const cfg = normalizePlatformConfig(raw);
     writeJsonLS(LS_CONFIG, cfg);
     applyPlatformConfigToUI(cfg);
+    applyGlobalAppBranding(cfg, getAuthUser());
     return cfg;
   }
 
@@ -396,133 +496,266 @@
   }
 
   /* ---------------------------------------------------------
-     DYNAMIC SHOP LOGO & PWA BRANDING (HEADER + LAUNCHER + INSTALL)
+     GLOBAL ADMIN & SHOP PWA BRANDING ENGINE
      --------------------------------------------------------- */
   let activeManifestBlobUrl = null;
   let lastBrandingSig = "";
+  const pwaIconCache = new Map();
 
   function isValidLogoUrl(url) {
     const s = String(url || "").trim();
     return Boolean(s && (s.startsWith("data:image/") || /^https?:\/\//i.test(s)));
   }
 
-  function applyShopLogoElements(logoDataURL) {
-    const src = isValidLogoUrl(logoDataURL) ? String(logoDataURL).trim() : "./icon-192.png";
+  function applyLogoImages(cfg, authUser) {
+    const adminLogo = isValidLogoUrl(cfg.PlatformLogoDataURL)
+      ? String(cfg.PlatformLogoDataURL).trim()
+      : "./icon-192.png";
+    document.querySelectorAll("[data-platform-logo]").forEach((el) => {
+      el.src = adminLogo;
+    });
+
+    const shopLogo =
+      authUser && isValidLogoUrl(authUser.shopLogo)
+        ? String(authUser.shopLogo).trim()
+        : adminLogo;
     ["launcher-shop-logo", "sidebar-shop-logo", "topbar-shop-logo"].forEach((id) => {
       const el = $(id);
-      if (el) el.src = src;
+      if (el) el.src = shopLogo;
     });
   }
 
-  function renderSquarePwaIcon(img, size) {
+  function drawSquarePaddedIcon(img, size) {
     const canvas = document.createElement("canvas");
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext("2d");
-    const r = Math.round(size * 0.16);
-    // White rounded background so transparent logos stay crisp on mobile home screens
+    // Crisp white square background with padding so icons look great as both "any" and "maskable"
     ctx.fillStyle = "#FFFFFF";
-    ctx.beginPath();
-    ctx.moveTo(r, 0);
-    ctx.lineTo(size - r, 0);
-    ctx.quadraticCurveTo(size, 0, size, r);
-    ctx.lineTo(size, size - r);
-    ctx.quadraticCurveTo(size, size, size - r, size);
-    ctx.lineTo(r, size);
-    ctx.quadraticCurveTo(0, size, 0, size - r);
-    ctx.lineTo(0, r);
-    ctx.quadraticCurveTo(0, 0, r, 0);
-    ctx.closePath();
-    ctx.fill();
+    ctx.fillRect(0, 0, size, size);
 
     const pad = Math.round(size * 0.1);
     const maxBox = size - pad * 2;
-    const ratio = Math.min(maxBox / Math.max(1, img.width), maxBox / Math.max(1, img.height));
-    const dw = Math.max(1, Math.round(img.width * ratio));
-    const dh = Math.max(1, Math.round(img.height * ratio));
+    const w = Math.max(1, img.naturalWidth || img.width || size);
+    const h = Math.max(1, img.naturalHeight || img.height || size);
+    const ratio = Math.min(maxBox / w, maxBox / h);
+    const dw = Math.max(1, Math.round(w * ratio));
+    const dh = Math.max(1, Math.round(h * ratio));
     const dx = Math.round((size - dw) / 2);
     const dy = Math.round((size - dh) / 2);
     ctx.drawImage(img, dx, dy, dw, dh);
     return canvas.toDataURL("image/png");
   }
 
-  function applyShopAppBranding(shopName, logoDataURL) {
-    const cleanName = String(shopName || "").trim();
-    const cleanLogo = isValidLogoUrl(logoDataURL) ? String(logoDataURL).trim() : "";
+  function renderSquareIconDataUrl(logoSrc, size) {
+    const src = isValidLogoUrl(logoSrc) ? String(logoSrc).trim() : "./icon-192.png";
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      if (/^https?:\/\//i.test(src)) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        try {
+          resolve(drawSquarePaddedIcon(img, size));
+        } catch (err) {
+          reject(err);
+        }
+      };
+      img.onerror = () => reject(new Error("Could not load logo image for icon generation."));
+      img.src = src;
+    });
+  }
 
-    applyShopLogoElements(cleanLogo);
+  function compressPlatformLogoFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || !String(file.type || "").startsWith("image/")) {
+        reject(new Error("Please select a valid PNG, JPG, or WebP image."));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Could not read image file."));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Invalid or corrupted image file."));
+        img.onload = () => {
+          try {
+            const size = 220;
+            const canvas = document.createElement("canvas");
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#FFFFFF";
+            ctx.fillRect(0, 0, size, size);
+            const pad = 14;
+            const maxBox = size - pad * 2;
+            const ratio = Math.min(maxBox / Math.max(1, img.width), maxBox / Math.max(1, img.height));
+            const dw = Math.max(1, Math.round(img.width * ratio));
+            const dh = Math.max(1, Math.round(img.height * ratio));
+            const dx = Math.round((size - dw) / 2);
+            const dy = Math.round((size - dh) / 2);
+            ctx.drawImage(img, dx, dy, dw, dh);
 
+            // Try crisp PNG first; fall back to JPEG qualities so Base64 stays strictly under 35KB
+            let out = canvas.toDataURL("image/png");
+            if (out.length >= 35000) {
+              for (const q of [0.86, 0.72, 0.58, 0.45, 0.35]) {
+                out = canvas.toDataURL("image/jpeg", q);
+                if (out.length < 35000) break;
+              }
+            }
+            if (out.length >= 35000) {
+              reject(new Error("Compressed logo is still over 35KB. Please pick a simpler logo."));
+              return;
+            }
+            resolve(out);
+          } catch (_e) {
+            reject(new Error("Failed to compress logo image."));
+          }
+        };
+        img.src = String(reader.result || "");
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function applyManifestBlob(appName, appShortName, appThemeColor, icon192, icon512) {
     const manifestLink = $("app-manifest");
     const favLink = $("app-favicon");
     const appleLink = $("app-apple-icon");
-    const metaTitle = $("meta-app-title");
+    const baseUrl = new URL("./", window.location.href).href;
 
-    if (cleanName) {
-      document.title = `${cleanName} - Billing`;
-      if (metaTitle) metaTitle.setAttribute("content", cleanName.slice(0, 12));
-    } else {
-      const pName = getPlatformConfig().PlatformName;
-      document.title = `${pName} — GST & Non-GST Cloud Billing`;
-      if (metaTitle) metaTitle.setAttribute("content", pName);
+    if (favLink) favLink.setAttribute("href", icon192);
+    if (appleLink) appleLink.setAttribute("href", icon192);
+
+    const manifestObj = {
+      id: baseUrl,
+      name: appName,
+      short_name: appShortName,
+      start_url: baseUrl,
+      scope: baseUrl,
+      display: "standalone",
+      orientation: "portrait",
+      background_color: "#ffffff",
+      theme_color: appThemeColor,
+      icons: [
+        { src: icon192, sizes: "192x192", type: "image/png", purpose: "any maskable" },
+        { src: icon512, sizes: "512x512", type: "image/png", purpose: "any maskable" }
+      ]
+    };
+
+    if (activeManifestBlobUrl) {
+      URL.revokeObjectURL(activeManifestBlobUrl);
+      activeManifestBlobUrl = null;
     }
+    const blob = new Blob([JSON.stringify(manifestObj)], { type: "application/manifest+json" });
+    activeManifestBlobUrl = URL.createObjectURL(blob);
+    if (manifestLink) manifestLink.setAttribute("href", activeManifestBlobUrl);
+  }
 
-    const sig = `${cleanName}::${cleanLogo.length}::${cleanLogo.slice(-24)}`;
-    if (sig === lastBrandingSig) return;
-    lastBrandingSig = sig;
+  function applyGlobalAppBranding(platformConfig = getPlatformConfig(), authUser = getAuthUser()) {
+    const cfg = normalizePlatformConfig(platformConfig || getPlatformConfig());
+    const user = authUser || getAuthUser();
+    const useShopForPwa =
+      String(cfg.UseAdminBrandingForPWA || "Yes").trim().toLowerCase() === "no" &&
+      Boolean(user && isValidLogoUrl(user.shopLogo));
 
-    if (!cleanLogo) {
-      if (activeManifestBlobUrl) {
-        URL.revokeObjectURL(activeManifestBlobUrl);
-        activeManifestBlobUrl = null;
-      }
-      if (manifestLink) manifestLink.setAttribute("href", "./manifest.json");
-      if (favLink) favLink.setAttribute("href", "./icon-192.png");
-      if (appleLink) appleLink.setAttribute("href", "./icon-192.png");
+    const appName = useShopForPwa
+      ? String(user.shopName || cfg.PlatformName).trim()
+      : String(cfg.PlatformName || DEFAULT_PLATFORM_CONFIG.PlatformName).trim();
+    const appShortName = useShopForPwa
+      ? appName.slice(0, 12)
+      : String(cfg.AppShortName || cfg.PlatformName).trim().slice(0, 12);
+    const appThemeColor = sanitizeThemeColor(cfg.AppThemeColor);
+    const activeLogoSrc = useShopForPwa
+      ? String(user.shopLogo).trim()
+      : isValidLogoUrl(cfg.PlatformLogoDataURL)
+      ? String(cfg.PlatformLogoDataURL).trim()
+      : "";
+
+    // 1. Update visible logo & text slots across Landing, Admin, Lock/Renewal & Launcher
+    document.querySelectorAll("[data-platform-name]").forEach((el) => {
+      el.textContent = cfg.PlatformName;
+    });
+    applyLogoImages(cfg, user);
+
+    // 2. Update Document Head metadata
+    document.title = appName;
+    const themeMeta = $("meta-theme-color");
+    if (themeMeta) themeMeta.setAttribute("content", appThemeColor);
+    const appleTitle = $("meta-app-title");
+    if (appleTitle) appleTitle.setAttribute("content", appShortName);
+
+    // 3. Cache-keyed dynamic icon & absolute-URL Blob manifest update
+    const logoKey = activeLogoSrc
+      ? `${activeLogoSrc.length}:${activeLogoSrc.slice(-24)}`
+      : "default";
+    const iconCacheKey = `${cfg.BrandingUpdatedAt || ""}::${logoKey}`;
+    const fullSig = `${iconCacheKey}::${appName}::${appShortName}::${appThemeColor}`;
+    if (fullSig === lastBrandingSig) return;
+    lastBrandingSig = fullSig;
+
+    const baseUrl = new URL("./", window.location.href).href;
+    if (!activeLogoSrc) {
+      applyManifestBlob(
+        appName,
+        appShortName,
+        appThemeColor,
+        new URL("./icon-192.png", baseUrl).href,
+        new URL("./icon-512.png", baseUrl).href
+      );
       return;
     }
 
-    // Generate crisp 192x192 & 512x512 square PNG icons offscreen
+    const cached = pwaIconCache.get(iconCacheKey);
+    if (cached && cached.icon192 && cached.icon512) {
+      applyManifestBlob(appName, appShortName, appThemeColor, cached.icon192, cached.icon512);
+      return;
+    }
+
     const img = new Image();
-    img.crossOrigin = "anonymous";
+    if (/^https?:\/\//i.test(activeLogoSrc)) img.crossOrigin = "anonymous";
     img.onload = () => {
       try {
-        const icon192 = renderSquarePwaIcon(img, 192);
-        const icon512 = renderSquarePwaIcon(img, 512);
-        if (favLink) favLink.setAttribute("href", icon192);
-        if (appleLink) appleLink.setAttribute("href", icon192);
-
-        const appName = cleanName || getPlatformConfig().PlatformName;
-        const manifestObj = {
-          name: appName,
-          short_name: appName.slice(0, 12),
-          start_url: window.location.href.split("#")[0],
-          display: "standalone",
-          orientation: "portrait-primary",
-          background_color: "#0F172A",
-          theme_color: document.body.getAttribute("data-mode") === "NonGST" ? "#047857" : "#1D4ED8",
-          icons: [
-            { src: icon192, sizes: "192x192", type: "image/png", purpose: "any" },
-            { src: icon512, sizes: "512x512", type: "image/png", purpose: "any maskable" }
-          ]
-        };
-
-        if (activeManifestBlobUrl) {
-          URL.revokeObjectURL(activeManifestBlobUrl);
-          activeManifestBlobUrl = null;
+        const icon192 = drawSquarePaddedIcon(img, 192);
+        const icon512 = drawSquarePaddedIcon(img, 512);
+        pwaIconCache.set(iconCacheKey, { icon192, icon512 });
+        if (lastBrandingSig === fullSig) {
+          applyManifestBlob(appName, appShortName, appThemeColor, icon192, icon512);
         }
-        const blob = new Blob([JSON.stringify(manifestObj)], { type: "application/manifest+json" });
-        activeManifestBlobUrl = URL.createObjectURL(blob);
-        if (manifestLink) manifestLink.setAttribute("href", activeManifestBlobUrl);
       } catch (_e) {
-        // Keep safe defaults if cross-origin canvas tainting occurs
+        if (lastBrandingSig === fullSig) {
+          applyManifestBlob(
+            appName,
+            appShortName,
+            appThemeColor,
+            new URL("./icon-192.png", baseUrl).href,
+            new URL("./icon-512.png", baseUrl).href
+          );
+        }
       }
     };
     img.onerror = () => {
-      if (favLink) favLink.setAttribute("href", "./icon-192.png");
-      if (appleLink) appleLink.setAttribute("href", "./icon-192.png");
-      if (manifestLink) manifestLink.setAttribute("href", "./manifest.json");
+      if (lastBrandingSig === fullSig) {
+        applyManifestBlob(
+          appName,
+          appShortName,
+          appThemeColor,
+          new URL("./icon-192.png", baseUrl).href,
+          new URL("./icon-512.png", baseUrl).href
+        );
+      }
     };
-    img.src = cleanLogo;
+    img.src = activeLogoSrc;
+  }
+
+  function applyShopAppBranding(shopName, logoDataURL) {
+    const u = getAuthUser();
+    const mergedUser = u
+      ? {
+          ...u,
+          ...(shopName ? { shopName: String(shopName).trim() } : {}),
+          ...(logoDataURL !== undefined ? { shopLogo: String(logoDataURL || "").trim() } : {})
+        }
+      : u;
+    applyGlobalAppBranding(getPlatformConfig(), mergedUser);
   }
 
   function persistUserShopLogo(logoDataURL, shopName) {
@@ -534,7 +767,7 @@
       ...(shopName ? { shopName: String(shopName).trim() } : {})
     };
     writeJsonLS(LS_USER, updated);
-    applyShopAppBranding(updated.shopName || (getAuthSub() || {}).shopName || "", updated.shopLogo);
+    applyGlobalAppBranding(getPlatformConfig(), updated);
   }
 
   function computeDaysLeft(expiryISO, serverDaysLeft) {
@@ -711,15 +944,16 @@
     });
 
     const themeMeta = $("meta-theme-color");
+    const appTheme = sanitizeThemeColor(getPlatformConfig().AppThemeColor);
     if (targetId === "app-shell" && ws.activeMode === "GST") {
       document.body.setAttribute("data-mode", "GST");
-      if (themeMeta) themeMeta.setAttribute("content", "#1D4ED8");
+      if (themeMeta) themeMeta.setAttribute("content", appTheme);
     } else if (targetId === "app-shell" && ws.activeMode === "NonGST") {
       document.body.setAttribute("data-mode", "NonGST");
       if (themeMeta) themeMeta.setAttribute("content", "#047857");
     } else {
       document.body.setAttribute("data-mode", "");
-      if (themeMeta) themeMeta.setAttribute("content", "#0F172A");
+      if (themeMeta) themeMeta.setAttribute("content", appTheme);
     }
     window.scrollTo({ top: 0, behavior: "instant" });
   }
@@ -943,10 +1177,20 @@
     }
 
     const cfg = getPlatformConfig();
+    const logoSrc = isValidLogoUrl(cfg.PlatformLogoDataURL)
+      ? cfg.PlatformLogoDataURL
+      : "./icon-192.png";
     const body = openModal({
       title: `Install ${cfg.PlatformName}`,
       bodyHtml: `
         <div class="install-steps">
+          <div class="install-brand-hero">
+            <img src="${esc(logoSrc)}" alt="${esc(cfg.PlatformName)}" class="platform-logo-img" />
+            <div>
+              <strong>${esc(cfg.PlatformName)}</strong>
+              <small>Install on your phone home screen for 1-tap access</small>
+            </div>
+          </div>
           <div class="install-step-box">
             <strong>Android (Chrome / Edge)</strong>
             1. Tap the <strong>3-dot menu (⋮)</strong> in the top-right corner.<br/>
@@ -1279,6 +1523,7 @@
 
     const user = getAuthUser();
     const sub = getAuthSub();
+    applyGlobalAppBranding(getPlatformConfig(), user);
 
     if (sub && sub.isBlocked && !isAdminUser(user)) {
       showBlockedScreen(json.message);
@@ -2809,7 +3054,8 @@
     const itemsCalc = ws.draft.items.map((it) => {
       const qty = Math.max(0, toNum(it.qty));
       const rate = Math.max(0, toNum(it.rate));
-      const unit = String(it.unit || "NOS").trim().toUpperCase() || "NOS";
+      const rawUnit = it.unitMode === "OTHER" ? (it.customUnit ?? it.unit) : it.unit;
+      const unit = String(rawUnit || "NOS").trim().toUpperCase() || "NOS";
       const gross = round2(qty * rate);
       const discountType = it.discountType === "Rs" ? "Rs" : "%";
       const rawDiscVal = Math.max(0, toNum(it.discountValue !== undefined ? it.discountValue : it.discount));
@@ -2896,8 +3142,6 @@
     const isEditing = Boolean(d.editingBillId);
     const billNoDisplay = isEditing ? d.editingBillNo || d.editingBillId : getNextBillPreview();
 
-    const unitListHtml = `<datalist id="unit-presets">${UNIT_PRESETS.map((u) => `<option value="${u}"></option>`).join("")}</datalist>`;
-
     const itemsHtml = d.items
       .map((it, idx) => {
         const lc = calc.itemsCalc[idx];
@@ -2905,38 +3149,42 @@
         const discHintText =
           discType === "%" && lc.discount > 0 ? `= ${fmtINR(lc.discount)} off` : "";
         return `
-          <div class="item-editor-card" data-item-idx="${idx}">
+          <div class="bi-card" data-item-idx="${idx}">
             <div class="item-editor-head">
               <span>Item #${idx + 1}</span>
               ${d.items.length > 1 ? `<button type="button" class="btn btn-danger-soft btn-sm" data-rem-item="${idx}">Remove</button>` : ""}
             </div>
-            <div class="form-field">
-              <input type="text" class="input" data-it-field="name" data-idx="${idx}" placeholder="Item / Service Name *" value="${esc(it.name)}" />
+            <div class="bi-full">
+              <div class="bi-field">
+                <label>Item / Service Name *</label>
+                <input type="text" data-it-field="name" data-idx="${idx}" placeholder="Enter item or service name" value="${esc(it.name)}" />
+              </div>
             </div>
             ${
               gst
                 ? `
-              <div class="item-nums-grid-gst">
-                <div class="form-field">
+              <div class="bi-row-2">
+                <div class="bi-field">
                   <label>HSN/SAC</label>
-                  <input type="text" class="input" data-it-field="hsn" data-idx="${idx}" placeholder="e.g. 8471" value="${esc(it.hsn || "")}" />
+                  <input type="text" data-it-field="hsn" data-idx="${idx}" placeholder="e.g. 8471" value="${esc(it.hsn || "")}" />
                 </div>
-                <div class="form-field">
+                ${renderItemUnitHtml(it, idx, "data-it-field")}
+              </div>
+              <div class="bi-row-2">
+                <div class="bi-field">
                   <label>Qty</label>
-                  <input type="number" step="any" min="0" class="input" data-it-field="qty" data-idx="${idx}" value="${esc(it.qty)}" />
+                  <input type="number" step="any" min="0" inputmode="decimal" data-it-field="qty" data-idx="${idx}" value="${esc(it.qty)}" />
                 </div>
-                <div class="form-field">
-                  <label>Unit</label>
-                  <input type="text" list="unit-presets" class="input" data-it-field="unit" data-idx="${idx}" placeholder="NOS" value="${esc(it.unit || "NOS")}" style="text-transform:uppercase;" />
-                </div>
-                <div class="form-field">
+                <div class="bi-field">
                   <label>Rate (₹)</label>
-                  <input type="number" step="any" min="0" class="input" data-it-field="rate" data-idx="${idx}" placeholder="0.00" value="${esc(it.rate)}" />
+                  <input type="number" step="any" min="0" inputmode="decimal" data-it-field="rate" data-idx="${idx}" placeholder="0.00" value="${esc(it.rate)}" />
                 </div>
-                <div class="form-field">
+              </div>
+              <div class="bi-row-disc">
+                <div class="bi-field">
                   <label>Discount</label>
-                  <div class="disc-combo">
-                    <input type="number" step="any" min="0" data-it-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
+                  <div class="bi-disc-group">
+                    <input type="number" step="any" min="0" inputmode="decimal" data-it-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
                     <select data-it-field="discountType" data-idx="${idx}" aria-label="Discount type">
                       <option value="%" ${discType === "%" ? "selected" : ""}>%</option>
                       <option value="Rs" ${discType === "Rs" ? "selected" : ""}>₹</option>
@@ -2944,9 +3192,9 @@
                   </div>
                   <span class="disc-hint" data-disc-hint="${idx}">${esc(discHintText)}</span>
                 </div>
-                <div class="form-field">
+                <div class="bi-field">
                   <label>GST %</label>
-                  <select class="select" data-it-field="gstRate" data-idx="${idx}">
+                  <select data-it-field="gstRate" data-idx="${idx}" aria-label="GST rate">
                     ${GST_RATES.map((r) => `<option value="${r}" ${Number(it.gstRate) === r ? "selected" : ""}>${r}%</option>`).join("")}
                   </select>
                 </div>
@@ -2958,23 +3206,22 @@
               </div>
             `
                 : `
-              <div class="item-nums-grid-nongst">
-                <div class="form-field">
+              <div class="bi-row-2">
+                <div class="bi-field">
                   <label>Qty</label>
-                  <input type="number" step="any" min="0" class="input" data-it-field="qty" data-idx="${idx}" value="${esc(it.qty)}" />
+                  <input type="number" step="any" min="0" inputmode="decimal" data-it-field="qty" data-idx="${idx}" value="${esc(it.qty)}" />
                 </div>
-                <div class="form-field">
-                  <label>Unit</label>
-                  <input type="text" list="unit-presets" class="input" data-it-field="unit" data-idx="${idx}" placeholder="NOS" value="${esc(it.unit || "NOS")}" style="text-transform:uppercase;" />
-                </div>
-                <div class="form-field">
+                ${renderItemUnitHtml(it, idx, "data-it-field")}
+              </div>
+              <div class="bi-row-2">
+                <div class="bi-field">
                   <label>Rate (₹)</label>
-                  <input type="number" step="any" min="0" class="input" data-it-field="rate" data-idx="${idx}" placeholder="0.00" value="${esc(it.rate)}" />
+                  <input type="number" step="any" min="0" inputmode="decimal" data-it-field="rate" data-idx="${idx}" placeholder="0.00" value="${esc(it.rate)}" />
                 </div>
-                <div class="form-field">
+                <div class="bi-field">
                   <label>Discount</label>
-                  <div class="disc-combo">
-                    <input type="number" step="any" min="0" data-it-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
+                  <div class="bi-disc-group">
+                    <input type="number" step="any" min="0" inputmode="decimal" data-it-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
                     <select data-it-field="discountType" data-idx="${idx}" aria-label="Discount type">
                       <option value="%" ${discType === "%" ? "selected" : ""}>%</option>
                       <option value="Rs" ${discType === "Rs" ? "selected" : ""}>₹</option>
@@ -3002,7 +3249,6 @@
         : 0;
 
     container.innerHTML = `
-      ${unitListHtml}
       ${
         isEditing
           ? `<div class="edit-bill-banner" role="status">
@@ -3273,7 +3519,7 @@
         : 0;
 
     // Update each line preview & percentage discount hint
-    container.querySelectorAll(".item-editor-card").forEach((card) => {
+    container.querySelectorAll(".bi-card[data-item-idx]").forEach((card) => {
       const idx = Number(card.dataset.itemIdx);
       const lc = calc.itemsCalc[idx];
       if (!lc) return;
@@ -3408,10 +3654,13 @@
       inp.addEventListener(evName, (e) => {
         const idx = Number(inp.dataset.idx);
         const field = inp.dataset.itField;
-        if (ws.draft.items[idx]) {
-          ws.draft.items[idx][field] = e.target.value;
-          refreshNewBillTotalsOnly(container);
+        const item = ws.draft.items[idx];
+        if (!item) return;
+        const cardEl = inp.closest(".bi-card");
+        if (!handleItemUnitField(item, field, e.target.value, cardEl)) {
+          item[field] = e.target.value;
         }
+        refreshNewBillTotalsOnly(container);
       });
     });
 
@@ -4437,7 +4686,8 @@
     const itemsCalc = d.items.map((it) => {
       const qty = Math.max(0, toNum(it.qty));
       const rate = Math.max(0, toNum(it.rate));
-      const unit = String(it.unit || "NOS").trim().toUpperCase() || "NOS";
+      const rawUnit = it.unitMode === "OTHER" ? (it.customUnit ?? it.unit) : it.unit;
+      const unit = String(rawUnit || "NOS").trim().toUpperCase() || "NOS";
       const gross = round2(qty * rate);
       const discountType = it.discountType === "Rs" ? "Rs" : "%";
       const rawDiscVal = Math.max(0, toNum(it.discountValue !== undefined ? it.discountValue : it.discount));
@@ -4504,7 +4754,6 @@
     const partyBills = d.partyId
       ? sortBillsNewestFirst(ws.bills.filter((b) => b.PartyID === d.partyId))
       : [];
-    const unitListHtml = `<datalist id="unit-presets">${UNIT_PRESETS.map((u) => `<option value="${u}"></option>`).join("")}</datalist>`;
 
     const itemsHtml = d.items
       .map((it, idx) => {
@@ -4512,47 +4761,77 @@
         const discType = it.discountType === "Rs" ? "Rs" : "%";
         const discHint = discType === "%" && lc.discount > 0 ? `= ${fmtINR(lc.discount)} off` : "";
         return `
-          <div class="item-editor-card" data-nt-item-idx="${idx}">
+          <div class="bi-card" data-nt-item-idx="${idx}">
             <div class="item-editor-head">
               <span>Item #${idx + 1}</span>
               ${d.items.length > 1 ? `<button type="button" class="btn btn-danger-soft btn-sm" data-nt-rem="${idx}">Remove</button>` : ""}
             </div>
-            <div class="form-field">
-              <input type="text" class="input" data-nt-field="name" data-idx="${idx}" placeholder="Item / Service Name *" value="${esc(it.name)}" />
+            <div class="bi-full">
+              <div class="bi-field">
+                <label>Item / Service Name *</label>
+                <input type="text" data-nt-field="name" data-idx="${idx}" placeholder="Enter item or service name" value="${esc(it.name)}" />
+              </div>
             </div>
             ${
               gst
                 ? `
-              <div class="item-nums-grid-gst">
-                <div class="form-field"><label>HSN/SAC</label><input type="text" class="input" data-nt-field="hsn" data-idx="${idx}" value="${esc(it.hsn || "")}" /></div>
-                <div class="form-field"><label>Qty</label><input type="number" step="any" min="0" class="input" data-nt-field="qty" data-idx="${idx}" value="${esc(it.qty)}" /></div>
-                <div class="form-field"><label>Unit</label><input type="text" list="unit-presets" class="input" data-nt-field="unit" data-idx="${idx}" value="${esc(it.unit || "NOS")}" style="text-transform:uppercase;" /></div>
-                <div class="form-field"><label>Rate (₹)</label><input type="number" step="any" min="0" class="input" data-nt-field="rate" data-idx="${idx}" value="${esc(it.rate)}" /></div>
-                <div class="form-field">
+              <div class="bi-row-2">
+                <div class="bi-field">
+                  <label>HSN/SAC</label>
+                  <input type="text" data-nt-field="hsn" data-idx="${idx}" placeholder="e.g. 8471" value="${esc(it.hsn || "")}" />
+                </div>
+                ${renderItemUnitHtml(it, idx, "data-nt-field")}
+              </div>
+              <div class="bi-row-2">
+                <div class="bi-field">
+                  <label>Qty</label>
+                  <input type="number" step="any" min="0" inputmode="decimal" data-nt-field="qty" data-idx="${idx}" value="${esc(it.qty)}" />
+                </div>
+                <div class="bi-field">
+                  <label>Rate (₹)</label>
+                  <input type="number" step="any" min="0" inputmode="decimal" data-nt-field="rate" data-idx="${idx}" placeholder="0.00" value="${esc(it.rate)}" />
+                </div>
+              </div>
+              <div class="bi-row-disc">
+                <div class="bi-field">
                   <label>Discount</label>
-                  <div class="disc-combo">
-                    <input type="number" step="any" min="0" data-nt-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
-                    <select data-nt-field="discountType" data-idx="${idx}"><option value="%" ${discType === "%" ? "selected" : ""}>%</option><option value="Rs" ${discType === "Rs" ? "selected" : ""}>₹</option></select>
+                  <div class="bi-disc-group">
+                    <input type="number" step="any" min="0" inputmode="decimal" data-nt-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
+                    <select data-nt-field="discountType" data-idx="${idx}" aria-label="Discount type">
+                      <option value="%" ${discType === "%" ? "selected" : ""}>%</option>
+                      <option value="Rs" ${discType === "Rs" ? "selected" : ""}>₹</option>
+                    </select>
                   </div>
                   <span class="disc-hint" data-nt-disc-hint="${idx}">${esc(discHint)}</span>
                 </div>
-                <div class="form-field">
+                <div class="bi-field">
                   <label>GST %</label>
-                  <select class="select" data-nt-field="gstRate" data-idx="${idx}">${GST_RATES.map((r) => `<option value="${r}" ${Number(it.gstRate) === r ? "selected" : ""}>${r}%</option>`).join("")}</select>
+                  <select data-nt-field="gstRate" data-idx="${idx}" aria-label="GST rate">${GST_RATES.map((r) => `<option value="${r}" ${Number(it.gstRate) === r ? "selected" : ""}>${r}%</option>`).join("")}</select>
                 </div>
               </div>
               <div class="item-line-preview"><span>Taxable: ${esc(fmtINR(lc.taxable))}</span><span>Tax: ${esc(fmtINR(lc.taxAmount))}</span><strong>Total: ${esc(fmtINR(lc.total))}</strong></div>
             `
                 : `
-              <div class="item-nums-grid-nongst">
-                <div class="form-field"><label>Qty</label><input type="number" step="any" min="0" class="input" data-nt-field="qty" data-idx="${idx}" value="${esc(it.qty)}" /></div>
-                <div class="form-field"><label>Unit</label><input type="text" list="unit-presets" class="input" data-nt-field="unit" data-idx="${idx}" value="${esc(it.unit || "NOS")}" style="text-transform:uppercase;" /></div>
-                <div class="form-field"><label>Rate (₹)</label><input type="number" step="any" min="0" class="input" data-nt-field="rate" data-idx="${idx}" value="${esc(it.rate)}" /></div>
-                <div class="form-field">
+              <div class="bi-row-2">
+                <div class="bi-field">
+                  <label>Qty</label>
+                  <input type="number" step="any" min="0" inputmode="decimal" data-nt-field="qty" data-idx="${idx}" value="${esc(it.qty)}" />
+                </div>
+                ${renderItemUnitHtml(it, idx, "data-nt-field")}
+              </div>
+              <div class="bi-row-2">
+                <div class="bi-field">
+                  <label>Rate (₹)</label>
+                  <input type="number" step="any" min="0" inputmode="decimal" data-nt-field="rate" data-idx="${idx}" placeholder="0.00" value="${esc(it.rate)}" />
+                </div>
+                <div class="bi-field">
                   <label>Discount</label>
-                  <div class="disc-combo">
-                    <input type="number" step="any" min="0" data-nt-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
-                    <select data-nt-field="discountType" data-idx="${idx}"><option value="%" ${discType === "%" ? "selected" : ""}>%</option><option value="Rs" ${discType === "Rs" ? "selected" : ""}>₹</option></select>
+                  <div class="bi-disc-group">
+                    <input type="number" step="any" min="0" inputmode="decimal" data-nt-field="discountValue" data-idx="${idx}" placeholder="0" value="${esc(it.discountValue ?? "")}" />
+                    <select data-nt-field="discountType" data-idx="${idx}" aria-label="Discount type">
+                      <option value="%" ${discType === "%" ? "selected" : ""}>%</option>
+                      <option value="Rs" ${discType === "Rs" ? "selected" : ""}>₹</option>
+                    </select>
                   </div>
                   <span class="disc-hint" data-nt-disc-hint="${idx}">${esc(discHint)}</span>
                 </div>
@@ -4600,7 +4879,6 @@
     };
 
     container.innerHTML = `
-      ${unitListHtml}
       <div style="margin-bottom:10px;">
         <button type="button" class="btn btn-secondary btn-sm" id="nt-back-btn">&larr; Back to Notes</button>
       </div>
@@ -4917,10 +5195,14 @@
       const ev = inp.tagName === "SELECT" ? "change" : "input";
       inp.addEventListener(ev, (e) => {
         const idx = Number(inp.dataset.idx);
-        if (d.items[idx]) {
-          d.items[idx][inp.dataset.ntField] = e.target.value;
-          refreshNoteTotalsOnly(container);
+        const field = inp.dataset.ntField;
+        const item = d.items[idx];
+        if (!item) return;
+        const cardEl = inp.closest(".bi-card");
+        if (!handleItemUnitField(item, field, e.target.value, cardEl)) {
+          item[field] = e.target.value;
         }
+        refreshNoteTotalsOnly(container);
       });
     });
     const discInp = container.querySelector("#nt-bill-disc");
@@ -6530,6 +6812,8 @@
 
     // PWA Install buttons
     $("landing-install-btn").addEventListener("click", openInstallAppModal);
+    const footerInstallBtn = $("footer-install-btn");
+    if (footerInstallBtn) footerInstallBtn.addEventListener("click", openInstallAppModal);
     $("btn-install-app").addEventListener("click", openInstallAppModal);
 
     // Blocked screen actions
@@ -6638,7 +6922,9 @@
   }
 
   function bootstrap() {
-    applyPlatformConfigToUI(getPlatformConfig());
+    const bootCfg = getPlatformConfig();
+    applyPlatformConfigToUI(bootCfg);
+    applyGlobalAppBranding(bootCfg, getAuthUser());
     bindStaticEvents();
     registerServiceWorker();
     fetchPublicConfig();
@@ -6661,6 +6947,9 @@
     getAuthSub,
     getPlatformConfig,
     setPlatformConfig,
+    applyGlobalAppBranding,
+    compressPlatformLogoFile,
+    renderSquareIconDataUrl,
     apiGet,
     apiPost,
     handleAuthLock,
