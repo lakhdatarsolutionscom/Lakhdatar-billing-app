@@ -23,18 +23,21 @@
     rel="stylesheet"
   />
 
-  <!-- Core Stylesheet -->
-  <link rel="stylesheet" href="./style.css?v=6" />
+  <!-- Core Stylesheet & Support Chatbot -->
+  <link rel="stylesheet" href="./style.css?v=13" />
+  <link rel="stylesheet" href="./chatbot.css?v=12" />
 
-  <!-- Reliable CDN libraries for Vector A4 PDF (jsPDF + AutoTable) & UPI QR generation -->
+  <!-- Reliable CDN libraries for Vector A4 PDF (jsPDF + AutoTable), SheetJS Excel & UPI QR generation -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" defer></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.full.min.js" defer></script>
 
   <!-- App Modules (strictly relative paths) -->
-  <script src="./pdf.js?v=6" defer></script>
-  <script src="./admin.js?v=6" defer></script>
-  <script src="./app.js?v=6" defer></script>
+  <script src="./pdf.js?v=13" defer></script>
+  <script src="./admin.js?v=14" defer></script>
+  <script src="./app.js?v=14" defer></script>
+  <script src="./chatbot.js?v=14" defer></script>
 </head>
 <body data-mode="">
 
@@ -660,6 +663,9 @@
       <div class="container admin-tabs-inner">
         <button type="button" class="admin-tab active" data-admin-tab="shops" id="admin-tab-shops">
           All Shops
+        </button>
+        <button type="button" class="admin-tab" data-admin-tab="leads" id="admin-tab-leads">
+          Support Leads
         </button>
         <button type="button" class="admin-tab" data-admin-tab="settings" id="admin-tab-settings">
           Platform Settings

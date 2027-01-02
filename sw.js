@@ -3,7 +3,7 @@
    Network-first static shell | NEVER caches Apps Script / Sheets API
    ========================================================= */
 
-const CACHE_NAME = "lakhdatar-billing-v6";
+const CACHE_NAME = "lakhdatar-billing-v14";
 
 const CORE_FILES = [
   "./",
@@ -11,10 +11,12 @@ const CORE_FILES = [
   "./manifest.json",
   "./icon-192.png",
   "./icon-512.png",
-  "./style.css?v=6",
-  "./app.js?v=6",
-  "./pdf.js?v=6",
-  "./admin.js?v=6"
+  "./style.css?v=13",
+  "./chatbot.css?v=12",
+  "./app.js?v=14",
+  "./pdf.js?v=13",
+  "./admin.js?v=14",
+  "./chatbot.js?v=14"
 ];
 
 function isAppsScriptRequest(url) {

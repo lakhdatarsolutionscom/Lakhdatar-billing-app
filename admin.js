@@ -6,12 +6,15 @@
   "use strict";
 
   const adminState = {
-    activeTab: "shops", // "shops" | "settings"
+    activeTab: "shops", // "shops" | "leads" | "settings"
     shops: [],
     isLoading: false,
     error: null,
     search: "",
-    filter: "all" // "all" | "active" | "expired" | "blocked"
+    filter: "all", // "all" | "active" | "expired" | "blocked"
+    leads: [],
+    leadsLoading: false,
+    leadsError: null
   };
 
   function app() {
@@ -116,21 +119,28 @@
       .filter((s) => s && String(s.role || "").toLowerCase() !== "admin");
   }
 
+  let adminLoadSeq = 0;
+  let adminLeadsSeq = 0;
+
   async function loadShops({ silent = false } = {}) {
+    const mySeq = ++adminLoadSeq;
     adminState.isLoading = true;
     adminState.error = null;
     if (!silent) render();
 
     try {
       const shops = await fetchShopsFromBackend();
+      if (mySeq !== adminLoadSeq) return;
       adminState.shops = shops;
       adminState.error = null;
     } catch (err) {
-      if (err && (err.isAuthLock || err.isUnauthorized)) return;
+      if (mySeq !== adminLoadSeq || (err && (err.isAuthLock || err.isUnauthorized || err.isStale))) return;
       adminState.error = (err && err.message) || "Failed to fetch shops.";
     } finally {
-      adminState.isLoading = false;
-      render();
+      if (mySeq === adminLoadSeq) {
+        adminState.isLoading = false;
+        render();
+      }
     }
   }
 
@@ -1094,6 +1104,157 @@
     });
   }
 
+  function normalizeLead(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const statusRaw = String(raw.status || raw.Status || "Open").trim();
+    const isResolved = statusRaw.toLowerCase() === "resolved" || statusRaw.toLowerCase() === "closed";
+    return {
+      ticketId: String(raw.ticketId || raw.TicketID || raw.id || "").trim(),
+      date: String(raw.createdAt || raw.CreatedAt || raw.date || raw.Date || "").trim(),
+      name: String(raw.name || raw.Name || raw.visitorName || raw.VisitorName || "Visitor").trim(),
+      shopName: String(raw.shopName || raw.ShopName || "").trim(),
+      shopId: String(raw.shopId || raw.ShopID || "").trim(),
+      phone: String(raw.phone || raw.Phone || raw.mobile || raw.Mobile || "").trim(),
+      topic: String(raw.topic || raw.Topic || "Other").trim(),
+      message: String(raw.message || raw.Message || "").trim(),
+      status: isResolved ? "Resolved" : "Open"
+    };
+  }
+
+  async function loadSupportLeads({ silent = false } = {}) {
+    const mySeq = ++adminLeadsSeq;
+    adminState.leadsLoading = true;
+    adminState.leadsError = null;
+    if (!silent) render();
+    try {
+      const json = await app().apiPost("adminGetSupportLeads", {});
+      if (mySeq !== adminLeadsSeq) return;
+      const list = Array.isArray(json && json.leads)
+        ? json.leads
+        : Array.isArray(json && json.data)
+        ? json.data
+        : json && json.data && Array.isArray(json.data.leads)
+        ? json.data.leads
+        : [];
+      adminState.leads = list.map(normalizeLead).filter(Boolean);
+      adminState.leadsError = null;
+    } catch (err) {
+      if (mySeq !== adminLeadsSeq || (err && (err.isAuthLock || err.isUnauthorized || err.isStale))) return;
+      adminState.leadsError = (err && err.message) || "Failed to load support leads.";
+    } finally {
+      if (mySeq === adminLeadsSeq) {
+        adminState.leadsLoading = false;
+        render();
+      }
+    }
+  }
+
+  function renderSupportLeadsTab(container) {
+    const leads = adminState.leads;
+    const openCount = leads.filter((l) => l.status !== "Resolved").length;
+    const resolvedCount = leads.filter((l) => l.status === "Resolved").length;
+
+    const cardsHtml = leads
+      .map((l) => {
+        const waPhone = app().normalizeWhatsAppPhone(l.phone);
+        const waMsg = `Hello ${l.name}, regarding your ${app().getPlatformConfig().PlatformName} support request (${l.ticketId || "Support"} - ${l.topic}).`;
+        const waHref = waPhone ? `https://wa.me/${waPhone}?text=${encodeURIComponent(waMsg)}` : "";
+        const dateLabel = l.date ? app().fmtDate(l.date) : "—";
+        const isResolved = l.status === "Resolved";
+
+        return `
+          <article class="lead-card" data-ticket-id="${esc(l.ticketId)}">
+            <div class="lead-card-head">
+              <div>
+                <div class="lead-ticket-id">${esc(l.ticketId || "TKT")}</div>
+                <h3 class="shop-card-title" style="margin-top:2px;">${esc(l.name)}${l.shopName && l.shopName !== l.name ? ` · ${esc(l.shopName)}` : ""}</h3>
+              </div>
+              <span class="badge ${isResolved ? "badge-paid" : "badge-warning"}">${esc(l.status)}</span>
+            </div>
+
+            <div class="lead-meta">
+              <span>Date: <strong>${esc(dateLabel)}</strong></span>
+              ${l.shopId ? `<span>Shop ID: <strong>${esc(l.shopId)}</strong></span>` : ""}
+              <span>Phone: <strong>${esc(l.phone || "—")}</strong></span>
+              <span class="lead-topic-pill">${esc(l.topic)}</span>
+            </div>
+
+            <div class="lead-msg-box">${esc(l.message || "—")}</div>
+
+            <div class="lead-actions-row">
+              ${
+                waHref
+                  ? `<a href="${esc(waHref)}" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp btn-sm">Reply on WhatsApp</a>`
+                  : ""
+              }
+              ${
+                !isResolved
+                  ? `<button type="button" class="btn btn-emerald btn-sm" data-resolve-ticket="${esc(l.ticketId)}">Mark Resolved</button>`
+                  : `<span class="text-muted" style="font-size:12px;font-weight:700;">Resolved</span>`
+              }
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    container.innerHTML = `
+      <div class="admin-kpi-grid">
+        <div class="admin-kpi-card">
+          <div class="admin-kpi-label">Total Tickets</div>
+          <div class="admin-kpi-val">${leads.length}</div>
+        </div>
+        <div class="admin-kpi-card kpi-amber">
+          <div class="admin-kpi-label">Open Requests</div>
+          <div class="admin-kpi-val">${openCount}</div>
+        </div>
+        <div class="admin-kpi-card kpi-green">
+          <div class="admin-kpi-label">Resolved</div>
+          <div class="admin-kpi-val">${resolvedCount}</div>
+        </div>
+      </div>
+
+      ${
+        adminState.leadsLoading
+          ? `<div class="loading-state"><span class="spinner spinner-lg"></span><span>Loading support leads...</span></div>`
+          : adminState.leadsError
+          ? `<div class="empty-state"><h3>Unable to load support leads</h3><p>${esc(adminState.leadsError)}</p><button type="button" class="btn btn-primary" id="admin-leads-retry">Retry</button></div>`
+          : leads.length === 0
+          ? `<div class="empty-state"><h3>No support leads yet</h3><p>Tickets submitted via the Support Chatbot will appear here.</p></div>`
+          : `<div class="admin-shop-list">${cardsHtml}</div>`
+      }
+    `;
+
+    const retryBtn = container.querySelector("#admin-leads-retry");
+    if (retryBtn) retryBtn.addEventListener("click", () => loadSupportLeads());
+
+    container.querySelectorAll("[data-resolve-ticket]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const ticketId = btn.dataset.resolveTicket;
+        if (!ticketId) return;
+        btn.disabled = true;
+        btn.textContent = "Updating...";
+        try {
+          await app().apiPost("adminUpdateSupportLeadStatus", {
+            ticketId,
+            status: "Resolved"
+          });
+          const hit = adminState.leads.find((x) => x.ticketId === ticketId);
+          if (hit) hit.status = "Resolved";
+          app().showToast(`Ticket ${ticketId} marked Resolved!`, "success");
+          renderSupportLeadsTab(container);
+        } catch (err) {
+          if (err && (err.isAuthLock || err.isUnauthorized)) return;
+          app().showToast((err && err.message) || "Failed to update ticket status.", "error");
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = "Mark Resolved";
+          }
+        }
+      });
+    });
+  }
+
   function render() {
     const content = getEl("admin-content");
     if (!content) return;
@@ -1102,6 +1263,8 @@
     });
     if (adminState.activeTab === "settings") {
       renderSettingsTab(content);
+    } else if (adminState.activeTab === "leads") {
+      renderSupportLeadsTab(content);
     } else {
       renderShopsTab(content);
     }
@@ -1113,6 +1276,7 @@
       refreshBtn.dataset.bound = "1";
       refreshBtn.addEventListener("click", () => {
         if (adminState.activeTab === "shops") loadShops();
+        else if (adminState.activeTab === "leads") loadSupportLeads();
         else render();
       });
     }
@@ -1131,9 +1295,27 @@
       btn.dataset.bound = "1";
       btn.addEventListener("click", () => {
         adminState.activeTab = btn.dataset.adminTab;
-        render();
+        if (adminState.activeTab === "leads") {
+          loadSupportLeads();
+        } else {
+          render();
+        }
       });
     });
+  }
+
+  function reset() {
+    adminLoadSeq += 1;
+    adminLeadsSeq += 1;
+    adminState.activeTab = "shops";
+    adminState.shops = [];
+    adminState.isLoading = false;
+    adminState.error = null;
+    adminState.search = "";
+    adminState.filter = "all";
+    adminState.leads = [];
+    adminState.leadsLoading = false;
+    adminState.leadsError = null;
   }
 
   function open() {
@@ -1149,5 +1331,5 @@
     loadShops();
   }
 
-  global.AdminPanel = { open, reload: () => loadShops() };
+  global.AdminPanel = { open, reload: () => loadShops(), reset };
 })(window);

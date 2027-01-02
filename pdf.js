@@ -131,6 +131,18 @@
     return parseJsonSafe(extraRaw, false);
   }
 
+  function extractPdfAdjustments(extraObj) {
+    const arr = extraObj && Array.isArray(extraObj.adjustments) ? extraObj.adjustments : [];
+    return arr
+      .map((a) => {
+        const type = String(a && a.type || "add").toLowerCase() === "less" ? "less" : "add";
+        const amount = Math.max(0, round2(toNum(a && a.amount)));
+        const remark = pdfText(a && a.remark, type === "add" ? "Extra Charge" : "Adjustment Less");
+        return { remark, type, amount };
+      })
+      .filter((a) => a.amount > 0.004);
+  }
+
   function sanitizeFilename(name, fallback = "Document") {
     const cleaned = String(name == null ? "" : name)
       .replace(/[\\/:*?"<>|]+/g, "_")
@@ -666,12 +678,14 @@
     const totalTaxAmt = isGst ? round2(cgst + sgst + igst) : 0;
     const roundOff = isGst ? round2(safeBill.RoundOff) : 0;
 
+    const billAdjs = isNote ? [] : extractPdfAdjustments(extra);
+    const billAdjNet = round2(billAdjs.reduce((a, r) => a + (r.type === "add" ? r.amount : -r.amount), 0));
     const grandTotal =
       toNum(safeBill.GrandTotal) > 0
         ? round2(safeBill.GrandTotal)
         : isGst
-        ? Math.round(subTotalTaxable + totalTaxAmt)
-        : Math.max(0, round2(subTotalTaxable - billExtraDiscount));
+        ? Math.round(Math.max(0, subTotalTaxable + totalTaxAmt + billAdjNet))
+        : Math.max(0, round2(subTotalTaxable - billExtraDiscount + billAdjNet));
 
     const hasPaySummary =
       safeBill.PaidAmount !== undefined &&
@@ -945,14 +959,19 @@
         breakupLines.push(["Add: CGST", fmtRs(cgst), false]);
         breakupLines.push(["Add: SGST", fmtRs(sgst), false]);
       }
-      if (Math.abs(roundOff) >= 0.005) {
-        breakupLines.push(["Round Off", `${roundOff >= 0 ? "+" : "-"}${fmtRs(Math.abs(roundOff))}`, false]);
-      }
     } else {
       breakupLines.push(["Sub Total", fmtRs(subTotalTaxable), false]);
       if (billExtraDiscount > 0.004) {
         breakupLines.push(["Less: Extra Bill Discount", `- ${fmtRs(billExtraDiscount)}`, true]);
       }
+    }
+    billAdjs.forEach((adj) => {
+      const isAdd = adj.type === "add";
+      const lbl = `${adj.remark} (${isAdd ? "Add" : "Less"})`;
+      breakupLines.push([lbl, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`, !isAdd]);
+    });
+    if (isGst && Math.abs(roundOff) >= 0.005) {
+      breakupLines.push(["Round Off", `${roundOff >= 0 ? "+" : "-"}${fmtRs(Math.abs(roundOff))}`, false]);
     }
 
     const breakupH = breakupLines.length * 4.3 + 2.8;
@@ -1383,8 +1402,9 @@
     const totalDebitNotes = cleanZero(sum.totalDebitNotes ?? 0);
     const totalCreditNotes = cleanZero(sum.totalCreditNotes ?? 0);
     const totalPaid = cleanZero(sum.totalPaid ?? sum.paid ?? 0);
+    const jvNetAdj = cleanZero((sum.jvCustomerDr ?? 0) - (sum.jvCustomerCr ?? 0));
     const netOutstanding = cleanZero(
-      sum.outstanding ?? sum.netOutstanding ?? (openingBal + totalBilled + totalDebitNotes - totalCreditNotes - totalPaid)
+      sum.outstanding ?? sum.netOutstanding ?? (openingBal + totalBilled + totalDebitNotes + jvNetAdj - totalCreditNotes - totalPaid)
     );
 
     const [logoInfo, upiQrDataUrl, websiteQrDataUrl] = await Promise.all([
@@ -1445,17 +1465,19 @@
     }
     y += pBoxH;
 
-    // Summary Strip (4 cols normally, or 6 cols when Credit/Debit Notes exist)
+    // Summary Strip (4 cols normally, or 6/7 cols when Credit/Debit Notes or JV exist)
     const hasNotesSummary = totalDebitNotes > 0.004 || totalCreditNotes > 0.004;
-    const stats = hasNotesSummary
+    const hasJvSummary = Math.abs(jvNetAdj) > 0.004;
+    const stats = (hasNotesSummary || hasJvSummary)
       ? [
-          ["OPENING BAL.", fmtRs(openingBal), C.navy],
+          ["OPENING", fmtRs(openingBal), C.navy],
           ["BILLED", fmtRs(totalBilled), C.navy],
-          ["DEBIT NOTES (+)", fmtRs(totalDebitNotes), [180, 83, 9]],
-          ["CREDIT NOTES (-)", fmtRs(totalCreditNotes), C.emerald],
-          ["PAID", fmtRs(totalPaid), C.emerald],
+          ["DN (+)", fmtRs(totalDebitNotes), [180, 83, 9]],
+          ["CN (-)", fmtRs(totalCreditNotes), C.emerald],
+          ["PAID (-)", fmtRs(totalPaid), C.emerald],
+          ...(hasJvSummary ? [["JV ADJ", `${jvNetAdj >= 0 ? "+" : "-"}${fmtRs(Math.abs(jvNetAdj))}`, [91, 33, 182]]] : []),
           [
-            "NET OUTSTANDING",
+            "NET DUE",
             `${fmtRs(Math.abs(netOutstanding))}${netOutstanding < -0.004 ? " Cr" : ""}`,
             netOutstanding > 0.004 ? C.red : C.emerald
           ]
@@ -1481,11 +1503,11 @@
     stats.forEach(([lbl, val, col], idx) => {
       const cx = M_L + boxW * idx + boxW / 2;
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(hasNotesSummary ? 5.9 : 6.6);
+      doc.setFontSize(hasJvSummary ? 5.3 : hasNotesSummary ? 5.9 : 6.6);
       doc.setTextColor(...C.muted);
       doc.text(lbl, cx, y + 5.0, { align: "center" });
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(hasNotesSummary ? 7.8 : 9.6);
+      doc.setFontSize(hasJvSummary ? 6.9 : hasNotesSummary ? 7.8 : 9.6);
       doc.setTextColor(...col);
       doc.text(val, cx, y + 11.2, { align: "center" });
     });
@@ -1582,10 +1604,1485 @@
     doc.save(`Statement_${sanitizeFilename(pName, "Party")}.pdf`);
   }
 
+  /* ---------------------------------------------------------
+     PURCHASE BILL, PURCHASE RETURN/CHARGE NOTE & SUPPLIER STATEMENT PDFs
+     (Clean bordered A4 corporate style — NO shop UPI QR on Purchase/Return PDFs)
+     --------------------------------------------------------- */
+  async function drawPurchaseDocPDF(record = {}, settings = {}, mode = "GST", platformConfig = null, opts = {}) {
+    const isGst = mode === "GST";
+    const isNote = Boolean(opts.isNote);
+    const noteType = isNote ? (String(opts.noteType || record.NoteType || "Debit").toLowerCase() === "credit" ? "Credit" : "Debit") : "";
+    const isReturnDebit = isNote && noteType === "Debit"; // Reduces Payable
+    const isChargeCredit = isNote && noteType === "Credit"; // Increases Payable
+
+    const safeRec = record && typeof record === "object" ? record : {};
+    const safeSettings = settings && typeof settings === "object" ? settings : {};
+    const cfg = getStoredPlatformConfig(platformConfig);
+    const showBrand = String(cfg.ShowBrandingOnPDF || "Yes").trim().toLowerCase() === "yes";
+
+    const doc = createPdfDoc();
+    const items = parseItems(safeRec.ItemsJSON);
+    const extra = isNote ? {} : parseExtra(safeRec.ExtraJSON);
+
+    const bizName = pdfText(safeSettings.BusinessName, "Business Name");
+    const docNo = pdfText(isNote ? safeRec.NoteNo || safeRec.NoteID : safeRec.PurchaseNo || safeRec.PurchaseID, "-");
+    const docDate = fmtDateDisplay(isNote ? safeRec.NoteDate : safeRec.PurchaseDate);
+    const supBillNo = pdfText(safeRec.SupplierBillNo);
+    const supName = pdfText(safeRec.SupplierName, "Supplier");
+    const supPhone = pdfText(safeRec.SupplierPhone);
+    const supAddr = pdfText(safeRec.SupplierAddress);
+    const supGstin = isGst ? pdfText(safeRec.SupplierGSTIN) : "";
+    const supState = isGst ? pdfText(safeRec.SupplierState) : "";
+
+    let totalQty = 0;
+    let totalItemDisc = 0;
+    let computedTaxable = 0;
+    let computedTax = 0;
+    const hsnMap = new Map();
+
+    const itemTableRows = items.map((it, idx) => {
+      const qty = toNum(it.qty);
+      const unit = pdfText(it.unit, "NOS").toUpperCase();
+      const rate = round2(it.rate);
+      const gross = round2(qty * rate);
+      const dType = String(it.discountType || "Rs").trim();
+      const dVal = Math.max(0, toNum(it.discountValue));
+      let disc = 0;
+      if (it.discount !== undefined && it.discount !== null && it.discount !== "") {
+        disc = Math.min(gross, Math.max(0, round2(it.discount)));
+      } else if (dType === "%" && dVal > 0) {
+        disc = Math.min(gross, round2((gross * dVal) / 100));
+      } else if (dVal > 0) {
+        disc = Math.min(gross, round2(dVal));
+      }
+      const discLabel = disc > 0 ? (dType === "%" && dVal > 0 ? `${fmtQtyNum(dVal)}% (${disc.toFixed(2)})` : fmtRs(disc)) : "Rs. 0.00";
+      const lineNet = it.taxable != null && isGst ? round2(it.taxable) : Math.max(0, round2(gross - disc));
+
+      totalQty = round2(totalQty + qty);
+      totalItemDisc = round2(totalItemDisc + disc);
+
+      if (isGst) {
+        const gRate = toNum(it.gstRate);
+        const taxAmt = it.taxAmount != null ? round2(it.taxAmount) : round2((lineNet * gRate) / 100);
+        computedTaxable = round2(computedTaxable + lineNet);
+        computedTax = round2(computedTax + taxAmt);
+        const hsnKey = pdfText(it.hsn, "N/A");
+        const prev = hsnMap.get(hsnKey) || { hsn: hsnKey, taxable: 0, tax: 0, rates: new Set() };
+        prev.taxable = round2(prev.taxable + lineNet);
+        prev.tax = round2(prev.tax + taxAmt);
+        prev.rates.add(gRate);
+        hsnMap.set(hsnKey, prev);
+        return [String(idx + 1), pdfText(it.name, "-"), pdfText(it.hsn, "-"), `${fmtQtyNum(qty)} ${unit}`, fmtRs(rate), discLabel, fmtRs(lineNet)];
+      }
+      const amount = it.total != null ? round2(it.total) : lineNet;
+      computedTaxable = round2(computedTaxable + amount);
+      return [String(idx + 1), pdfText(it.name, "-"), `${fmtQtyNum(qty)} ${unit}`, fmtRs(rate), discLabel, fmtRs(amount)];
+    });
+
+    const extraDisc = !isGst ? Math.max(0, round2(safeRec.Discount)) : 0;
+    const totalDiscount = round2(safeRec.TotalDiscount != null && toNum(safeRec.TotalDiscount) > 0 ? safeRec.TotalDiscount : totalItemDisc + extraDisc);
+    const subTotal = isGst
+      ? (toNum(safeRec.TaxableAmount) > 0 ? round2(safeRec.TaxableAmount) : computedTaxable)
+      : (toNum(safeRec.SubTotal) > 0 ? round2(safeRec.SubTotal) : computedTaxable);
+    let cgst = isGst ? round2(safeRec.CGST) : 0;
+    let sgst = isGst ? round2(safeRec.SGST) : 0;
+    let igst = isGst ? round2(safeRec.IGST) : 0;
+    if (isGst && cgst === 0 && sgst === 0 && igst === 0 && computedTax > 0) {
+      cgst = round2(computedTax / 2);
+      sgst = round2(computedTax - cgst);
+    }
+    const isIgst = isGst && igst > 0.004 && cgst <= 0.004 && sgst <= 0.004;
+    const totalTaxAmt = isGst ? round2(cgst + sgst + igst) : 0;
+    const roundOff = isGst ? round2(safeRec.RoundOff) : 0;
+    const purAdjs = isNote ? [] : extractPdfAdjustments(extra);
+    const purAdjNet = round2(purAdjs.reduce((a, r) => a + (r.type === "add" ? r.amount : -r.amount), 0));
+    const grandTotal = toNum(safeRec.GrandTotal) > 0 ? round2(safeRec.GrandTotal) : isGst ? Math.round(Math.max(0, subTotal + totalTaxAmt + purAdjNet)) : Math.max(0, round2(subTotal - extraDisc + purAdjNet));
+    const paidOut = safeRec.PaidAmount !== undefined && safeRec.PaidAmount !== null && safeRec.PaidAmount !== "" ? round2(safeRec.PaidAmount) : round2(safeRec.PaidAtCreation);
+    const balanceDue = safeRec.BalanceDue !== undefined && safeRec.BalanceDue !== null && safeRec.BalanceDue !== "" ? Math.max(0, round2(safeRec.BalanceDue)) : Math.max(0, round2(grandTotal - paidOut));
+
+    // NEVER generate shop UPI QR on Purchase or Purchase Return PDFs
+    const [logoInfo, websiteQrDataUrl] = await Promise.all([
+      measureLogo(safeSettings.LogoDataURL),
+      showBrand && cfg.WebsiteURL ? generateQrDataUrl(cfg.WebsiteURL) : Promise.resolve("")
+    ]);
+
+    let y = drawCorporateHeader(doc, safeSettings, logoInfo, M_TOP);
+
+    // Title strip
+    const stripH = 8.5;
+    doc.setDrawColor(...C.border);
+    doc.setLineWidth(0.35);
+    doc.rect(M_L, y, W, stripH);
+    if (isGst && safeSettings.GSTIN) {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.4);
+      doc.setTextColor(...C.navy);
+      doc.text(`GSTIN: ${pdfText(safeSettings.GSTIN)}`, M_L + 3, y + 5.4);
+    }
+    const heading = isReturnDebit
+      ? "DEBIT NOTE / PURCHASE RETURN"
+      : isChargeCredit
+      ? "CREDIT NOTE / EXTRA CHARGE"
+      : "PURCHASE BILL";
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(isNote ? 10.5 : 12);
+    doc.setTextColor(...(isReturnDebit ? C.emerald : isChargeCredit ? [180, 83, 9] : C.indigo));
+    doc.text(heading, M_L + W / 2, y + 5.7, { align: "center" });
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.4);
+    doc.setTextColor(...C.slate);
+    doc.text("INTERNAL RECORD", PAGE_W - M_R - 3, y + 5.4, { align: "right" });
+    y += stripH;
+
+    // 2-Column Supplier & Meta Box
+    const colW = W / 2;
+    const supRows = [["Supplier", supName]];
+    if (supAddr) supRows.push(["Address", supAddr]);
+    if (supPhone) supRows.push(["Phone", supPhone]);
+    if (isGst && supGstin) supRows.push(["GSTIN", supGstin]);
+    if (isGst && supState) supRows.push(["Place of Supply", supState]);
+
+    const metaRows = isNote
+      ? [["Note No.", docNo], ["Note Date", docDate]]
+      : [["Purchase No.", docNo], ["Purchase Date", docDate]];
+    if (supBillNo) metaRows.push(["Supplier Bill No.", supBillNo]);
+    if (isNote) {
+      if (safeRec.OriginalPurchaseNo) metaRows.push(["Original Pur. No.", pdfText(safeRec.OriginalPurchaseNo)]);
+      if (safeRec.Reason) metaRows.push(["Reason", pdfText(safeRec.Reason)]);
+    } else {
+      if (extra.ChallanNo) metaRows.push(["Challan / LR No.", pdfText(extra.ChallanNo)]);
+      if (extra.Transport) metaRows.push(["Transport", pdfText(extra.Transport)]);
+      if (extra.VehicleNo || extra.TransportID) metaRows.push(["Vehicle / ID", pdfText(extra.VehicleNo || extra.TransportID)]);
+    }
+
+    doc.setFontSize(8);
+    let leftNeeded = 8.8;
+    supRows.forEach(([, v]) => { leftNeeded += Math.max(4.1, doc.splitTextToSize(v, colW - 28).length * 3.4 + 0.8); });
+    let rightNeeded = 3.0;
+    metaRows.forEach(([, v]) => { rightNeeded += Math.max(4.0, doc.splitTextToSize(v, colW - 32).length * 3.3 + 0.7); });
+    const metaBoxH = Math.max(22, leftNeeded, rightNeeded);
+
+    doc.setDrawColor(...C.border);
+    doc.rect(M_L, y, W, metaBoxH);
+    doc.line(M_L + colW, y, M_L + colW, y + metaBoxH);
+    doc.setFillColor(...C.tint);
+    doc.rect(M_L + 0.2, y + 0.2, colW - 0.4, 5.8, "F");
+    doc.line(M_L, y + 6.0, M_L + colW, y + 6.0);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.2);
+    doc.setTextColor(...C.navy);
+    doc.text("Supplier Detail", M_L + colW / 2, y + 4.2, { align: "center" });
+
+    let cy = y + 9.6;
+    supRows.forEach(([k, v], i) => {
+      doc.setFont("helvetica", "bold"); doc.setFontSize(7.5); doc.setTextColor(...C.slate);
+      doc.text(k, M_L + 2.5, cy); doc.text(":", M_L + 24, cy);
+      doc.setFont("helvetica", i === 0 ? "bold" : "normal"); doc.setFontSize(i === 0 ? 8.3 : 7.8); doc.setTextColor(...C.navy);
+      const lines = doc.splitTextToSize(v, colW - 28.5);
+      doc.text(lines, M_L + 26.2, cy);
+      cy += Math.max(4.2, lines.length * 3.6 + 0.8);
+    });
+
+    let ry = y + 4.4;
+    const rx = M_L + colW + 3;
+    metaRows.forEach(([k, v], i) => {
+      doc.setFont("helvetica", "bold"); doc.setFontSize(7.4); doc.setTextColor(...C.slate);
+      doc.text(k, rx, ry); doc.text(":", rx + 25.5, ry);
+      doc.setFont("helvetica", i === 0 ? "bold" : "normal"); doc.setFontSize(i === 0 ? 8.4 : 7.6); doc.setTextColor(...C.navy);
+      const lines = doc.splitTextToSize(v, colW - 32.5);
+      doc.text(lines, rx + 28, ry);
+      ry += Math.max(4.0, lines.length * 3.3 + 0.7);
+    });
+    y += metaBoxH;
+
+    // Items table
+    const gstWidths = [10, 58, 19, 20, 27, 25, 31];
+    const nonGstWidths = [12, 74, 22, 27, 25, 30];
+    const colWidths = isGst ? gstWidths : nonGstWidths;
+    const headCols = isGst
+      ? [["Sr.\nNo.", "Name of Product / Service", "HSN / SAC", "Qty", "Rate", "Disc", "Taxable Value"]]
+      : [["Sr.\nNo.", "Name of Product / Service", "Qty", "Rate", "Disc", "Amount"]];
+    const colStyles = isGst
+      ? { 0: { cellWidth: 10, halign: "center" }, 1: { cellWidth: 58 }, 2: { cellWidth: 19, halign: "center" }, 3: { cellWidth: 20, halign: "right" }, 4: { cellWidth: 27, halign: "right" }, 5: { cellWidth: 25, halign: "right" }, 6: { cellWidth: 31, halign: "right", fontStyle: "bold" } }
+      : { 0: { cellWidth: 12, halign: "center" }, 1: { cellWidth: 74 }, 2: { cellWidth: 22, halign: "right" }, 3: { cellWidth: 27, halign: "right" }, 4: { cellWidth: 25, halign: "right" }, 5: { cellWidth: 30, halign: "right", fontStyle: "bold" } };
+
+    const tableTopY = y;
+    doc.autoTable({
+      startY: tableTopY,
+      margin: { left: M_L, right: M_R, bottom: FOOTER_RESERVE + 4 },
+      head: headCols,
+      body: itemTableRows.length > 0 ? itemTableRows : [isGst ? ["-", "No items recorded", "-", "-", "-", "-", "-"] : ["-", "No items recorded", "-", "-", "-", "-"]],
+      theme: "plain",
+      styles: { font: "helvetica", fontSize: 7.7, cellPadding: { top: 2.3, right: 2.0, bottom: 2.3, left: 2.0 }, textColor: C.navy, valign: "top", lineWidth: 0 },
+      headStyles: { fillColor: C.tint, textColor: C.navy, fontStyle: "bold", fontSize: 7.5, halign: "center", valign: "middle", lineColor: C.border, lineWidth: 0.25 },
+      columnStyles: colStyles,
+      didDrawPage: (data) => {
+        const start = data.pageNumber === 1 ? tableTopY : data.settings.margin.top;
+        doc.setDrawColor(...C.border); doc.setLineWidth(0.3);
+        doc.rect(M_L, start, W, data.cursor.y - start);
+        let cxLine = M_L;
+        for (let i = 0; i < colWidths.length - 1; i += 1) {
+          cxLine += colWidths[i];
+          doc.setDrawColor(...C.lineLight); doc.setLineWidth(0.2);
+          doc.line(cxLine, start, cxLine, data.cursor.y);
+        }
+      }
+    });
+    y = doc.lastAutoTable.finalY;
+
+    const estHsnH = isGst ? 14 + Math.max(1, hsnMap.size) * 5.2 + 7.5 : 0;
+    const maxSafeBottom = PAGE_H - FOOTER_RESERVE - (22 + 12 + 11.5 + estHsnH + 34);
+    const targetBottom = Math.min(maxSafeBottom, tableTopY + (isGst ? 46 : 70));
+    if (doc.internal.getNumberOfPages() === 1 && y < targetBottom) {
+      doc.setDrawColor(...C.border); doc.setLineWidth(0.3);
+      doc.rect(M_L, y, W, targetBottom - y);
+      let cxLine = M_L;
+      for (let i = 0; i < colWidths.length - 1; i += 1) {
+        cxLine += colWidths[i];
+        doc.setDrawColor(...C.lineLight); doc.setLineWidth(0.2);
+        doc.line(cxLine, y, cxLine, targetBottom);
+      }
+      y = targetBottom;
+    }
+
+    const breakupLines = isGst
+      ? [["Taxable Amount", fmtRs(subTotal), false], ...(isIgst ? [["Add: IGST", fmtRs(igst), false]] : [["Add: CGST", fmtRs(cgst), false], ["Add: SGST", fmtRs(sgst), false]])]
+      : [["Sub Total", fmtRs(subTotal), false], ...(extraDisc > 0.004 ? [["Less: Extra Discount", `- ${fmtRs(extraDisc)}`, true]] : [])];
+    purAdjs.forEach((adj) => {
+      const isAdd = adj.type === "add";
+      breakupLines.push([`${adj.remark} (${isAdd ? "Add" : "Less"})`, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`, !isAdd]);
+    });
+    if (isGst && Math.abs(roundOff) >= 0.005) {
+      breakupLines.push(["Round Off", `${roundOff >= 0 ? "+" : "-"}${fmtRs(Math.abs(roundOff))}`, false]);
+    }
+    const breakupH = breakupLines.length * 4.3 + 2.8;
+    y = ensureSpace(doc, y, breakupH + 14);
+    doc.setDrawColor(...C.border); doc.rect(M_L, y, W, breakupH);
+    if (safeRec.Notes) {
+      doc.setFont("helvetica", "bold"); doc.setFontSize(7.2); doc.setTextColor(...C.slate);
+      doc.text("Note:", M_L + 3, y + 4.4);
+      doc.setFont("helvetica", "normal");
+      doc.text(doc.splitTextToSize(pdfText(safeRec.Notes), 104).slice(0, 2), M_L + 11.5, y + 4.4);
+    }
+    const lblRightX = PAGE_W - M_R - colWidths[colWidths.length - 1] - 4;
+    let byLine = y + 4.2;
+    breakupLines.forEach(([lbl, val, isGreen]) => {
+      doc.setFont("helvetica", "normal"); doc.setFontSize(7.7); doc.setTextColor(...(isGreen ? C.emerald : C.dark));
+      doc.text(lbl, lblRightX, byLine, { align: "right" });
+      doc.setFont("helvetica", "bold"); doc.text(val, PAGE_W - M_R - 2.2, byLine, { align: "right" });
+      byLine += 4.3;
+    });
+    y += breakupH;
+
+    // Total Row
+    doc.setFillColor(...C.tealSoft); doc.setDrawColor(...C.border); doc.rect(M_L, y, W, 7.4, "FD");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8.2); doc.setTextColor(...C.navy);
+    doc.text("Total", M_L + colWidths[0] + 2, y + 4.9);
+    doc.setFontSize(7.5);
+    const qtyRX = isGst ? M_L + 10 + 58 + 19 + 20 - 2 : M_L + 12 + 74 + 22 - 2;
+    const discRX = isGst ? M_L + 10 + 58 + 19 + 20 + 27 + 25 - 2 : M_L + 12 + 74 + 22 + 27 + 25 - 2;
+    doc.text(fmtQtyNum(totalQty), qtyRX, y + 4.9, { align: "right" });
+    doc.text(fmtRs(totalDiscount), discRX, y + 4.9, { align: "right" });
+    doc.setFontSize(9.0); doc.setTextColor(...C.indigo);
+    doc.text(fmtRs(grandTotal), PAGE_W - M_R - 2.2, y + 5.0, { align: "right" });
+    y += 7.4;
+
+    // Status / Impact Strip (NO shop UPI QR)
+    doc.setFillColor(...C.tintSoft); doc.rect(M_L, y, W, 5.2, "FD");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.3);
+    if (isNote) {
+      doc.setTextColor(...(isReturnDebit ? C.emerald : [180, 83, 9]));
+      const impact = isReturnDebit
+        ? `Accounting Impact: Reduces payable to ${supName} by ${fmtRs(grandTotal)}`
+        : `Accounting Impact: Increases payable to ${supName} by ${fmtRs(grandTotal)}`;
+      doc.text(doc.splitTextToSize(impact, W - 6)[0], M_L + 3, y + 3.6);
+    } else {
+      doc.setTextColor(...C.emerald);
+      doc.text(`Paid Out: ${fmtRs(paidOut)}`, M_L + 3, y + 3.6);
+      doc.setTextColor(...(balanceDue > 0.004 ? C.red : C.emerald));
+      doc.text(`Balance Payable: ${fmtRs(balanceDue)}`, PAGE_W - M_R - 3, y + 3.6, { align: "right" });
+    }
+    y += 5.2;
+
+    // Words Box
+    const wordsUpper = numberToUpperIndianRupeesWords(grandTotal);
+    const wordLines = doc.splitTextToSize(wordsUpper, W - 26);
+    const wordsBoxH = Math.max(10.0, 5.8 + wordLines.length * 3.5);
+    y = ensureSpace(doc, y, wordsBoxH + 8);
+    doc.setDrawColor(...C.border); doc.rect(M_L, y, W, wordsBoxH);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(6.9); doc.setTextColor(...C.muted);
+    doc.text("Total in words", M_L + 3, y + 3.7);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.9); doc.setTextColor(...C.navy);
+    doc.text(wordLines, M_L + 3, y + 7.5);
+    y += wordsBoxH;
+
+    // GST HSN Summary (GST mode only)
+    if (isGst && hsnMap.size > 0) {
+      y = ensureSpace(doc, y, 26);
+      const hsnGroups = Array.from(hsnMap.values()).sort((a, b) => a.hsn.localeCompare(b.hsn));
+      const hsnHead = isIgst
+        ? [["HSN / SAC", "Taxable Value", "IGST %", "IGST Amt", "Total Tax"]]
+        : [["HSN / SAC", "Taxable Value", "CGST %", "CGST Amt", "SGST %", "SGST Amt", "Total Tax"]];
+      let sTax = 0, sCg = 0, sSg = 0, sIg = 0, sAll = 0;
+      const hsnBody = hsnGroups.map((g) => {
+        const rates = Array.from(g.rates);
+        const rLbl = rates.length === 1 ? rates[0] : null;
+        sTax = round2(sTax + g.taxable); sAll = round2(sAll + g.tax);
+        if (isIgst) { sIg = round2(sIg + g.tax); return [g.hsn, fmtRs(g.taxable), rLbl != null ? `${rLbl}%` : "Mix", fmtRs(g.tax), fmtRs(g.tax)]; }
+        const gc = round2(g.tax / 2), gs = round2(g.tax - gc);
+        sCg = round2(sCg + gc); sSg = round2(sSg + gs);
+        return [g.hsn, fmtRs(g.taxable), rLbl != null ? `${rLbl / 2}%` : "Mix", fmtRs(gc), rLbl != null ? `${rLbl / 2}%` : "Mix", fmtRs(gs), fmtRs(g.tax)];
+      });
+      const hsnFoot = isIgst
+        ? [["Total", fmtRs(sTax), "-", fmtRs(sIg), fmtRs(sAll)]]
+        : [["Total", fmtRs(sTax), "-", fmtRs(sCg), "-", fmtRs(sSg), fmtRs(sAll)]];
+      doc.autoTable({
+        startY: y, margin: { left: M_L, right: M_R, bottom: FOOTER_RESERVE + 4 }, tableWidth: W,
+        head: hsnHead, body: hsnBody, foot: hsnFoot, theme: "grid",
+        styles: { font: "helvetica", fontSize: 7.2, cellPadding: 1.9, textColor: C.navy, lineColor: C.borderSoft, lineWidth: 0.2, halign: "right" },
+        headStyles: { fillColor: C.tint, textColor: C.navy, fontStyle: "bold", halign: "center", lineColor: C.border, lineWidth: 0.25 },
+        footStyles: { fillColor: C.tintSoft, textColor: C.navy, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+        columnStyles: isIgst
+          ? { 0: { cellWidth: 34, halign: "center" }, 1: { cellWidth: 44 }, 2: { cellWidth: 24, halign: "center" }, 3: { cellWidth: 44 }, 4: { cellWidth: 44, fontStyle: "bold" } }
+          : { 0: { cellWidth: 26, halign: "center" }, 1: { cellWidth: 36 }, 2: { cellWidth: 16, halign: "center" }, 3: { cellWidth: 31 }, 4: { cellWidth: 16, halign: "center" }, 5: { cellWidth: 31 }, 6: { cellWidth: 34, fontStyle: "bold" } }
+      });
+      y = doc.lastAutoTable.finalY;
+    }
+
+    // Compact Signatory Box (NO UPI QR)
+    y = ensureSpace(doc, y, 26);
+    doc.setDrawColor(...C.border);
+    doc.rect(M_L, y, W, 24);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.4); doc.setTextColor(...C.slate);
+    doc.text(isNote ? "Internal purchase adjustment record — no payment requested." : "Internal purchase record for accounting & stock tracking.", M_L + 3, y + 6);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8.2); doc.setTextColor(...C.indigo);
+    doc.text(`For ${bizName.toUpperCase()}`, PAGE_W - M_R - 4, y + 6, { align: "right" });
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.6); doc.setTextColor(...C.navy);
+    doc.text("Verified / Authorised Signatory", PAGE_W - M_R - 4, y + 20.5, { align: "right" });
+
+    drawAdminFooterBar(doc, cfg, websiteQrDataUrl, true);
+    const safeNo = sanitizeFilename(docNo, isNote ? "PN" : "PUR");
+    const safeSup = sanitizeFilename(supName, "Supplier");
+    doc.save(`${safeNo}_${safeSup}.pdf`);
+  }
+
+  async function downloadPurchasePDF(purchase = {}, settings = {}, mode = "GST", platformConfig = null) {
+    await drawPurchaseDocPDF(purchase, settings, mode, platformConfig, { isNote: false });
+  }
+
+  async function downloadPurchaseNotePDF(note = {}, settings = {}, mode = "GST", platformConfig = null) {
+    const safeNote = note && typeof note === "object" ? note : {};
+    const noteType = String(safeNote.NoteType || "Debit").toLowerCase() === "credit" ? "Credit" : "Debit";
+    await drawPurchaseDocPDF(safeNote, settings, mode, platformConfig, { isNote: true, noteType });
+  }
+
+  async function downloadSupplierStatementPDF(supplier = {}, data = {}, settings = {}, mode = "GST", platformConfig = null) {
+    const isGst = mode === "GST";
+    const sup = supplier && typeof supplier === "object" ? supplier : {};
+    const d = data && typeof data === "object" ? data : {};
+    const s = settings && typeof settings === "object" ? settings : {};
+    const rows = Array.isArray(d.timeline) ? d.timeline : Array.isArray(d.rows) ? d.rows : [];
+    const cfg = getStoredPlatformConfig(platformConfig);
+    const showBrand = String(cfg.ShowBrandingOnPDF || "Yes").trim().toLowerCase() === "yes";
+
+    const doc = createPdfDoc();
+    const bizName = pdfText(s.BusinessName, "Business Name");
+    const sName = pdfText(sup.Name, "Supplier");
+    const sPhone = pdfText(sup.Phone);
+    const sAddr = pdfText(sup.Address);
+    const sGstin = isGst ? pdfText(sup.GSTIN) : "";
+
+    const opening = cleanZero(d.openingBalance ?? sup.OpeningBalance ?? 0);
+    const purchased = cleanZero(d.totalPurchased ?? 0);
+    const charges = cleanZero(d.totalExtraCharges ?? 0);
+    const returns = cleanZero(d.totalPurchaseReturns ?? 0);
+    const paidOut = cleanZero(d.totalPaidOut ?? 0);
+    const jvSupNetAdj = cleanZero((d.jvSupplierCr ?? 0) - (d.jvSupplierDr ?? 0));
+    const netPayable = cleanZero(d.netPayable ?? (opening + purchased + charges + jvSupNetAdj - returns - paidOut));
+
+    // NO shop UPI QR on Supplier Statement PDF
+    const [logoInfo, websiteQrDataUrl] = await Promise.all([
+      measureLogo(s.LogoDataURL),
+      showBrand && cfg.WebsiteURL ? generateQrDataUrl(cfg.WebsiteURL) : Promise.resolve("")
+    ]);
+
+    let y = drawCorporateHeader(doc, s, logoInfo, M_TOP);
+    doc.setDrawColor(...C.border); doc.rect(M_L, y, W, 8.5);
+    if (isGst && s.GSTIN) {
+      doc.setFont("helvetica", "bold"); doc.setFontSize(7.4); doc.setTextColor(...C.navy);
+      doc.text(`GSTIN: ${pdfText(s.GSTIN)}`, M_L + 3, y + 5.4);
+    }
+    doc.setFont("helvetica", "bold"); doc.setFontSize(11.5); doc.setTextColor(...C.indigo);
+    doc.text("SUPPLIER ACCOUNT STATEMENT", M_L + W / 2, y + 5.7, { align: "center" });
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); doc.setTextColor(...C.slate);
+    doc.text(`Date: ${fmtDateDisplay(new Date().toISOString().slice(0, 10))}`, PAGE_W - M_R - 3, y + 5.4, { align: "right" });
+    y += 8.5;
+
+    const detLines = [sPhone ? `Phone: ${sPhone}` : "", sAddr ? `Address: ${sAddr}` : "", sGstin ? `GSTIN: ${sGstin}` : ""].filter(Boolean);
+    const pBoxH = Math.max(15, 9 + (detLines.length ? 3.8 : 0));
+    doc.setFillColor(...C.tintSoft); doc.rect(M_L, y, W, pBoxH, "FD");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.1); doc.setTextColor(...C.tealDark);
+    doc.text("SUPPLIER ACCOUNT", M_L + 3, y + 4.3);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(10.5); doc.setTextColor(...C.navy);
+    doc.text(sName, M_L + 3, y + 9.0);
+    if (detLines.length) {
+      doc.setFont("helvetica", "normal"); doc.setFontSize(7.7); doc.setTextColor(...C.slate);
+      doc.text(detLines.join("   |   "), M_L + 3, y + 13.3);
+    }
+    y += pBoxH;
+
+    const hasSupJv = Math.abs(jvSupNetAdj) > 0.004;
+    const stats = [
+      ["OPENING", fmtRs(opening), C.navy],
+      ["PURCHASED", fmtRs(purchased), C.navy],
+      ["CHARGES (+)", fmtRs(charges), [180, 83, 9]],
+      ["RETURNS (-)", fmtRs(returns), C.emerald],
+      ["PAID OUT (-)", fmtRs(paidOut), C.emerald],
+      ...(hasSupJv ? [["JV ADJ", `${jvSupNetAdj >= 0 ? "+" : "-"}${fmtRs(Math.abs(jvSupNetAdj))}`, [91, 33, 182]]] : []),
+      ["NET PAYABLE", `${fmtRs(Math.abs(netPayable))}${netPayable < -0.004 ? " Adv" : ""}`, netPayable > 0.004 ? C.red : C.emerald]
+    ];
+    const boxW = W / stats.length;
+    doc.setFillColor(...C.white); doc.setDrawColor(...C.border); doc.rect(M_L, y, W, 15, "FD");
+    for (let i = 1; i < stats.length; i += 1) doc.line(M_L + boxW * i, y, M_L + boxW * i, y + 15);
+    stats.forEach(([lbl, val, col], idx) => {
+      const cx = M_L + boxW * idx + boxW / 2;
+      doc.setFont("helvetica", "bold"); doc.setFontSize(hasSupJv ? 5.3 : 5.8); doc.setTextColor(...C.muted);
+      doc.text(lbl, cx, y + 5.0, { align: "center" });
+      doc.setFontSize(hasSupJv ? 6.8 : 7.6); doc.setTextColor(...col);
+      doc.text(val, cx, y + 11.2, { align: "center" });
+    });
+    y += 18;
+
+    const bodyRows = rows.map((row) => {
+      const title = pdfText(row.title);
+      const sub = pdfText(row.subtitle);
+      const bal = cleanZero(row.runningBalance);
+      const addAmt = cleanZero(row.debit);  // Payable +
+      const lessAmt = cleanZero(row.credit); // Paid / Return -
+      return [
+        row.date ? fmtDateDisplay(row.date) : "Opening",
+        sub ? `${title}\n${sub}` : title || "-",
+        addAmt > 0 ? fmtRs(addAmt) : "-",
+        lessAmt > 0 ? fmtRs(lessAmt) : "-",
+        `${fmtRs(Math.abs(bal))}${bal > 0.004 ? " Pay" : bal < -0.004 ? " Adv" : ""}`
+      ];
+    });
+
+    doc.autoTable({
+      startY: y, margin: { left: M_L, right: M_R, bottom: FOOTER_RESERVE + 4 },
+      head: [["Date", "Particulars", "Payable (+)", "Paid / Ret (-)", "Balance"]],
+      body: bodyRows.length > 0 ? bodyRows : [["-", "No transactions recorded yet.", "-", "-", fmtRs(0)]],
+      theme: "grid",
+      styles: { font: "helvetica", fontSize: 7.9, cellPadding: 2.3, textColor: C.navy, lineColor: C.borderSoft, lineWidth: 0.2 },
+      headStyles: { fillColor: C.tealSoft, textColor: C.indigo, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+      columnStyles: { 0: { cellWidth: 23, halign: "center" }, 1: { cellWidth: 79 }, 2: { cellWidth: 28, halign: "right" }, 3: { cellWidth: 28, halign: "right", textColor: C.emerald }, 4: { cellWidth: 32, halign: "right", fontStyle: "bold" } }
+    });
+
+    y = ensureSpace(doc, doc.lastAutoTable.finalY + 8, 28);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9);
+    doc.setTextColor(...(netPayable > 0.004 ? C.red : C.emerald));
+    doc.text(netPayable > 0.004 ? `Net Payable: ${fmtRs(netPayable)}` : netPayable < -0.004 ? `Advance Given: ${fmtRs(Math.abs(netPayable))}` : "Account Settled", M_L, y + 10);
+
+    const sigX = PAGE_W - M_R - 30;
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8.5); doc.setTextColor(...C.indigo);
+    doc.text(doc.splitTextToSize(`For ${bizName.toUpperCase()}`, 56)[0], sigX, y + 6, { align: "center" });
+    doc.setDrawColor(...C.borderSoft); doc.line(PAGE_W - M_R - 54, y + 22, PAGE_W - M_R - 6, y + 22);
+    doc.setFontSize(7.8); doc.setTextColor(...C.navy);
+    doc.text("Authorised Signatory", sigX, y + 26.2, { align: "center" });
+
+    drawAdminFooterBar(doc, cfg, websiteQrDataUrl, true);
+    doc.save(`Supplier_Statement_${sanitizeFilename(sName, "Supplier")}.pdf`);
+  }
+
+  /* ---------------------------------------------------------
+     EXPENSE VOUCHER & JOURNAL VOUCHER (JV) A4 PDFs
+     (Clean bordered corporate A4 — NO shop UPI QR)
+     --------------------------------------------------------- */
+  async function downloadExpensePDF(expense = {}, settings = {}, mode = "GST", platformConfig = null) {
+    const isGst = mode === "GST";
+    const exp = expense && typeof expense === "object" ? expense : {};
+    const s = settings && typeof settings === "object" ? settings : {};
+    const cfg = getStoredPlatformConfig(platformConfig);
+    const showBrand = String(cfg.ShowBrandingOnPDF || "Yes").trim().toLowerCase() === "yes";
+
+    const doc = createPdfDoc();
+    const bizName = pdfText(s.BusinessName, "Business Name");
+    const expNo = pdfText(exp.ExpenseNo || exp.ExpenseID, "EXP");
+    const expDate = fmtDateDisplay(exp.ExpenseDate);
+    const title = pdfText(exp.Title, "Expense");
+    const category = pdfText(exp.Category, "Other");
+    const paidTo = pdfText(exp.PaidTo, "-");
+    const payMode = pdfText(exp.PaymentMode, "Cash");
+    const refNo = pdfText(exp.ReferenceNo);
+    const vendorGstin = isGst ? pdfText(exp.VendorGSTIN) : "";
+    const notes = pdfText(exp.Notes);
+    const taxable = round2(isGst ? (exp.TaxableAmount ?? exp.Amount ?? exp.GrandTotal) : (exp.GrandTotal ?? exp.Amount));
+    const gstRate = isGst ? toNum(exp.GSTRate) : 0;
+    const gstAmt = isGst ? round2(exp.GSTAmount) : 0;
+    const grandTotal = round2(toNum(exp.GrandTotal) > 0 ? exp.GrandTotal : taxable + gstAmt);
+
+    const [logoInfo, websiteQrDataUrl] = await Promise.all([
+      measureLogo(s.LogoDataURL),
+      showBrand && cfg.WebsiteURL ? generateQrDataUrl(cfg.WebsiteURL) : Promise.resolve("")
+    ]);
+
+    let y = drawCorporateHeader(doc, s, logoInfo, M_TOP);
+    doc.setDrawColor(...C.border); doc.setLineWidth(0.35);
+    doc.rect(M_L, y, W, 9);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(...C.indigo);
+    doc.text("EXPENSE VOUCHER", M_L + W / 2, y + 6, { align: "center" });
+    doc.setFontSize(7.5); doc.setTextColor(...C.slate);
+    doc.text("INTERNAL RECORD", PAGE_W - M_R - 3, y + 5.7, { align: "right" });
+    y += 9;
+
+    // Meta 2-col box
+    const colW = W / 2;
+    const leftRows = [["Paid To", paidTo], ["Category", category], ["Payment Mode", payMode]];
+    if (isGst && vendorGstin) leftRows.push(["Vendor GSTIN", vendorGstin]);
+    const rightRows = [["Expense No.", expNo], ["Expense Date", expDate]];
+    if (refNo) rightRows.push(["Bill / Ref No.", refNo]);
+    const boxH = Math.max(24, Math.max(leftRows.length, rightRows.length) * 5.2 + 7);
+    doc.rect(M_L, y, W, boxH);
+    doc.line(M_L + colW, y, M_L + colW, y + boxH);
+    let ly = y + 6;
+    leftRows.forEach(([k, v]) => {
+      doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(...C.slate);
+      doc.text(`${k}:`, M_L + 3, ly);
+      doc.setFont("helvetica", "normal"); doc.setTextColor(...C.navy);
+      doc.text(doc.splitTextToSize(v, colW - 32)[0], M_L + 29, ly);
+      ly += 5.1;
+    });
+    let ry = y + 6;
+    rightRows.forEach(([k, v], i) => {
+      doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(...C.slate);
+      doc.text(`${k}:`, M_L + colW + 3, ry);
+      doc.setFont("helvetica", i === 0 ? "bold" : "normal"); doc.setTextColor(...C.navy);
+      doc.text(doc.splitTextToSize(v, colW - 32)[0], M_L + colW + 29, ry);
+      ry += 5.1;
+    });
+    y += boxH;
+
+    // Expense Table
+    const head = isGst
+      ? [["#", "Expense Description", "Category", "Amount", "GST %", "GST Amt", "Total"]]
+      : [["#", "Expense Description", "Category", "Payment Mode", "Amount"]];
+    const body = isGst
+      ? [["1", title, category, fmtRs(taxable), `${gstRate}%`, fmtRs(gstAmt), fmtRs(grandTotal)]]
+      : [["1", title, category, payMode, fmtRs(grandTotal)]];
+    doc.autoTable({
+      startY: y, margin: { left: M_L, right: M_R, bottom: FOOTER_RESERVE + 4 }, tableWidth: W,
+      head, body, theme: "grid",
+      styles: { font: "helvetica", fontSize: 8.5, cellPadding: 3.2, textColor: C.navy, lineColor: C.borderSoft, lineWidth: 0.25 },
+      headStyles: { fillColor: C.tint, textColor: C.navy, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+      columnStyles: isGst
+        ? { 0: { cellWidth: 10, halign: "center" }, 1: { cellWidth: 66 }, 2: { cellWidth: 30 }, 3: { cellWidth: 24, halign: "right" }, 4: { cellWidth: 16, halign: "center" }, 5: { cellWidth: 20, halign: "right" }, 6: { cellWidth: 24, halign: "right", fontStyle: "bold" } }
+        : { 0: { cellWidth: 12, halign: "center" }, 1: { cellWidth: 82 }, 2: { cellWidth: 36 }, 3: { cellWidth: 28, halign: "center" }, 4: { cellWidth: 32, halign: "right", fontStyle: "bold" } }
+    });
+    y = doc.lastAutoTable.finalY;
+
+    // Total + Words
+    doc.setFillColor(...C.tealSoft); doc.setDrawColor(...C.border);
+    doc.rect(M_L, y, W, 8.2, "FD");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(...C.indigo);
+    doc.text("Total Expense", M_L + 3, y + 5.5);
+    doc.text(fmtRs(grandTotal), PAGE_W - M_R - 3, y + 5.5, { align: "right" });
+    y += 8.2;
+
+    const words = numberToUpperIndianRupeesWords(grandTotal);
+    const wLines = doc.splitTextToSize(words, W - 8);
+    const wH = Math.max(10, wLines.length * 3.8 + 5.5);
+    doc.rect(M_L, y, W, wH);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(...C.muted);
+    doc.text("Amount in words", M_L + 3, y + 3.8);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(...C.navy);
+    doc.text(wLines, M_L + 3, y + 7.8);
+    y += wH;
+
+    if (notes) {
+      const nLines = doc.splitTextToSize(`Notes: ${notes}`, W - 6);
+      const nH = Math.max(10, nLines.length * 3.8 + 4);
+      doc.rect(M_L, y, W, nH);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(7.8); doc.setTextColor(...C.dark);
+      doc.text(nLines, M_L + 3, y + 5);
+      y += nH;
+    }
+
+    y = ensureSpace(doc, y + 4, 28);
+    doc.setDrawColor(...C.border); doc.rect(M_L, y, W, 24);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.6); doc.setTextColor(...C.slate);
+    doc.text("Receiver's Signature", M_L + 4, y + 20);
+    doc.setFontSize(8.2); doc.setTextColor(...C.indigo);
+    doc.text(`For ${bizName.toUpperCase()}`, PAGE_W - M_R - 4, y + 6.5, { align: "right" });
+    doc.setFontSize(7.6); doc.setTextColor(...C.navy);
+    doc.text("Authorised Signatory", PAGE_W - M_R - 4, y + 20, { align: "right" });
+
+    drawAdminFooterBar(doc, cfg, websiteQrDataUrl, true);
+    doc.save(`${sanitizeFilename(expNo, "EXP")}_${sanitizeFilename(category, "Expense")}.pdf`);
+  }
+
+  async function downloadJournalVoucherPDF(jv = {}, settings = {}, mode = "GST", platformConfig = null) {
+    const safeJv = jv && typeof jv === "object" ? jv : {};
+    const s = settings && typeof settings === "object" ? settings : {};
+    const cfg = getStoredPlatformConfig(platformConfig);
+    const showBrand = String(cfg.ShowBrandingOnPDF || "Yes").trim().toLowerCase() === "yes";
+    let entries = [];
+    if (Array.isArray(safeJv.EntriesJSON)) entries = safeJv.EntriesJSON;
+    else if (typeof safeJv.EntriesJSON === "string" && safeJv.EntriesJSON.trim()) {
+      try { const p = JSON.parse(safeJv.EntriesJSON); if (Array.isArray(p)) entries = p; } catch (_e) {}
+    }
+
+    const doc = createPdfDoc();
+    const bizName = pdfText(s.BusinessName, "Business Name");
+    const vNo = pdfText(safeJv.VoucherNo || safeJv.VoucherID, "JV");
+    const vDate = fmtDateDisplay(safeJv.VoucherDate);
+    const jvType = pdfText(safeJv.JVType, "Adjustment");
+    const refNo = pdfText(safeJv.ReferenceBillNo);
+    const narration = pdfText(safeJv.Narration);
+
+    let totalDr = 0;
+    let totalCr = 0;
+    const rows = entries.map((e, idx) => {
+      const isDr = String(e.side || "Dr").toLowerCase() === "dr";
+      const amt = round2(e.amount);
+      if (isDr) totalDr = round2(totalDr + amt);
+      else totalCr = round2(totalCr + amt);
+      const acct = `${pdfText(e.accountName, "-")}${e.accountType ? ` (${pdfText(e.accountType)})` : ""}`;
+      return [
+        String(idx + 1),
+        e.lineNote ? `${acct}\n${pdfText(e.lineNote)}` : acct,
+        isDr ? "Dr" : "Cr",
+        isDr ? fmtRs(amt) : "-",
+        !isDr ? fmtRs(amt) : "-"
+      ];
+    });
+
+    const [logoInfo, websiteQrDataUrl] = await Promise.all([
+      measureLogo(s.LogoDataURL),
+      showBrand && cfg.WebsiteURL ? generateQrDataUrl(cfg.WebsiteURL) : Promise.resolve("")
+    ]);
+
+    let y = drawCorporateHeader(doc, s, logoInfo, M_TOP);
+    doc.setDrawColor(...C.border); doc.setLineWidth(0.35);
+    doc.rect(M_L, y, W, 9);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(...C.indigo);
+    doc.text("JOURNAL VOUCHER", M_L + W / 2, y + 6, { align: "center" });
+    doc.setFontSize(7.4); doc.setTextColor(...C.slate);
+    doc.text(mode === "GST" ? "GST BOOKS" : "BOOKS", PAGE_W - M_R - 3, y + 5.7, { align: "right" });
+    y += 9;
+
+    // Meta row
+    const colW = W / 2;
+    const metaH = 15;
+    doc.rect(M_L, y, W, metaH);
+    doc.line(M_L + colW, y, M_L + colW, y + metaH);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(...C.slate);
+    doc.text("Voucher No.:", M_L + 3, y + 5.5);
+    doc.setTextColor(...C.navy); doc.text(vNo, M_L + 28, y + 5.5);
+    doc.setTextColor(...C.slate); doc.text("JV Type:", M_L + 3, y + 11.2);
+    doc.setFont("helvetica", "normal"); doc.setTextColor(...C.navy); doc.text(jvType, M_L + 28, y + 11.2);
+
+    doc.setFont("helvetica", "bold"); doc.setTextColor(...C.slate);
+    doc.text("Date:", M_L + colW + 3, y + 5.5);
+    doc.setFont("helvetica", "normal"); doc.setTextColor(...C.navy); doc.text(vDate, M_L + colW + 24, y + 5.5);
+    if (refNo) {
+      doc.setFont("helvetica", "bold"); doc.setTextColor(...C.slate);
+      doc.text("Ref No.:", M_L + colW + 3, y + 11.2);
+      doc.setFont("helvetica", "normal"); doc.setTextColor(...C.navy); doc.text(refNo, M_L + colW + 24, y + 11.2);
+    }
+    y += metaH;
+
+    // Debit / Credit table
+    doc.autoTable({
+      startY: y, margin: { left: M_L, right: M_R, bottom: FOOTER_RESERVE + 4 }, tableWidth: W,
+      head: [["#", "Particulars / Account", "Dr/Cr", "Debit (Rs.)", "Credit (Rs.)"]],
+      body: rows.length > 0 ? rows : [["-", "No entries recorded", "-", "-", "-"]],
+      foot: [["", "Total", "", fmtRs(totalDr), fmtRs(totalCr)]],
+      theme: "grid",
+      styles: { font: "helvetica", fontSize: 8.2, cellPadding: 2.8, textColor: C.navy, lineColor: C.borderSoft, lineWidth: 0.25 },
+      headStyles: { fillColor: C.tint, textColor: C.navy, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+      footStyles: { fillColor: C.tealSoft, textColor: C.indigo, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+      columnStyles: {
+        0: { cellWidth: 10, halign: "center" },
+        1: { cellWidth: 96, halign: "left" },
+        2: { cellWidth: 16, halign: "center", fontStyle: "bold" },
+        3: { cellWidth: 34, halign: "right" },
+        4: { cellWidth: 34, halign: "right" }
+      }
+    });
+    y = doc.lastAutoTable.finalY;
+
+    // Narration box
+    const narrLines = doc.splitTextToSize(`Narration: ${narration || "-"}`, W - 6);
+    const nH = Math.max(12, narrLines.length * 4 + 6);
+    y = ensureSpace(doc, y, nH + 30);
+    doc.setDrawColor(...C.border); doc.rect(M_L, y, W, nH);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8.2); doc.setTextColor(...C.dark);
+    doc.text(narrLines, M_L + 3, y + 5.5);
+    y += nH;
+
+    // Words + Signatory
+    const words = numberToUpperIndianRupeesWords(Math.max(totalDr, totalCr));
+    doc.rect(M_L, y, W, 9.5);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.6); doc.setTextColor(...C.navy);
+    doc.text(doc.splitTextToSize(`Total in words: ${words}`, W - 6)[0], M_L + 3, y + 6);
+    y += 9.5;
+
+    doc.rect(M_L, y, W, 24);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.6); doc.setTextColor(...C.slate);
+    doc.text("Prepared By", M_L + 4, y + 20);
+    doc.setFontSize(8.2); doc.setTextColor(...C.indigo);
+    doc.text(`For ${bizName.toUpperCase()}`, PAGE_W - M_R - 4, y + 6.5, { align: "right" });
+    doc.setFontSize(7.6); doc.setTextColor(...C.navy);
+    doc.text("Authorised Signatory", PAGE_W - M_R - 4, y + 20, { align: "right" });
+
+    drawAdminFooterBar(doc, cfg, websiteQrDataUrl, true);
+    doc.save(`${sanitizeFilename(vNo, "JV")}_Journal_Voucher.pdf`);
+  }
+
+  /* ---------------------------------------------------------
+     DELIVERY CHALLAN A4 PDF (GST & Non-GST, Qty-Only / With Prices, 1 or 3 Copies)
+     NEVER prints Bank Details or Shop UPI QR!
+     --------------------------------------------------------- */
+  async function downloadChallanPDF(bill = {}, extra = null, settings = {}, mode = "GST", platformConfig = null, options = {}) {
+    const isGst = mode === "GST";
+    const safeBill = bill && typeof bill === "object" ? bill : {};
+    const parsedBillExtra = parseExtra(safeBill.ExtraJSON);
+    const passedExtra = extra && typeof extra === "object" ? extra : parseExtra(extra);
+    const ex = { ...parsedBillExtra, ...passedExtra };
+    const s = settings && typeof settings === "object" ? settings : {};
+    const cfg = getStoredPlatformConfig(platformConfig);
+    const showBrand = String(cfg.ShowBrandingOnPDF || "Yes").trim().toLowerCase() === "yes";
+    const showPrices = Boolean(options.showPrices === true);
+    const reqCopy = String(options.copyType || "ORIGINAL FOR CONSIGNEE").trim();
+    const copyLabels = reqCopy === "ALL 3 COPIES (3 Pages PDF)"
+      ? ["ORIGINAL FOR CONSIGNEE", "DUPLICATE FOR TRANSPORTER", "TRIPLICATE FOR CONSIGNOR"]
+      : [reqCopy || "ORIGINAL FOR CONSIGNEE"];
+
+    const pickEx = (camel, pascal) => pdfText(ex[camel] !== undefined && ex[camel] !== "" ? ex[camel] : ex[pascal]);
+    const challanNo = pickEx("challanNo", "ChallanNo") || pdfText(safeBill.BillNo, "CH");
+    const challanDate = fmtDateDisplay(pickEx("challanDate", "ChallanDate") || safeBill.BillDate || new Date().toISOString().slice(0, 10));
+    const refBillNo = pdfText(safeBill.BillNo || safeBill.BillID);
+    const refBillDate = fmtDateDisplay(safeBill.BillDate);
+    const transport = pickEx("transport", "Transport");
+    const lrNo = pickEx("lrNo", "LRNo");
+    const vehicleNo = pickEx("vehicleNo", "VehicleNo") || pickEx("transportId", "TransportID");
+    const ewayBillNo = isGst ? pickEx("ewayBillNo", "EWayBillNo") : "";
+    const packages = pickEx("packages", "Packages");
+    const deliveryAddr = pickEx("deliveryAddress", "DeliveryAddress") || pdfText(safeBill.PartyAddress);
+    const challanNotes = pickEx("challanNotes", "ChallanNotes");
+
+    const partyName = pdfText(safeBill.PartyName, "Customer");
+    const partyPhone = pdfText(safeBill.PartyPhone);
+    const partyGstin = isGst ? pdfText(safeBill.PartyGSTIN) : "";
+    const partyState = isGst ? pdfText(safeBill.PartyState) : "";
+    const bizName = pdfText(s.BusinessName, "BUSINESS NAME");
+
+    const rawItems = parseItems(safeBill.ItemsJSON);
+    const items = rawItems.map((it) => {
+      const qty = Math.max(0, toNum(it.qty));
+      const rate = Math.max(0, toNum(it.rate));
+      const unit = pdfText(it.unit, "NOS").toUpperCase() || "NOS";
+      const gross = round2(qty * rate);
+      const discType = it.discountType === "Rs" ? "Rs" : "%";
+      const discVal = Math.max(0, toNum(it.discountValue ?? (discType === "Rs" ? it.discount : 0)));
+      const discAmt = it.discount !== undefined && it.discount !== ""
+        ? Math.min(gross, Math.max(0, round2(it.discount)))
+        : (discType === "%" ? Math.min(gross, round2((gross * discVal) / 100)) : Math.min(gross, round2(discVal)));
+      const taxable = Math.max(0, round2(gross - discAmt));
+      const gstRate = isGst ? Math.max(0, toNum(it.gstRate)) : 0;
+      const taxAmt = isGst ? round2((taxable * gstRate) / 100) : 0;
+      return {
+        name: pdfText(it.name, "Item"),
+        hsn: isGst ? pdfText(it.hsn) : "",
+        qty,
+        unit,
+        rate,
+        discVal,
+        discType,
+        discAmt,
+        taxable,
+        gstRate,
+        taxAmt,
+        lineTotal: isGst ? round2(taxable + taxAmt) : taxable,
+        remarks: pdfText(it.remarks || it.note)
+      };
+    });
+
+    // Total quantity & unit-wise summary (e.g., "25 NOS, 10 MTR")
+    const totalQtyNum = round2(items.reduce((acc, it) => acc + it.qty, 0));
+    const unitMap = new Map();
+    items.forEach((it) => {
+      unitMap.set(it.unit, round2((unitMap.get(it.unit) || 0) + it.qty));
+    });
+    const unitSummaryStr = [...unitMap.entries()]
+      .map(([u, q]) => `${Number.isInteger(q) ? q : q.toFixed(2)} ${u}`)
+      .join(", ");
+
+    const sumTaxable = round2(items.reduce((s0, it) => s0 + it.taxable, 0));
+    const sumDisc = round2(items.reduce((s0, it) => s0 + it.discAmt, 0));
+    const extraBillDisc = !isGst ? Math.max(0, round2(safeBill.Discount)) : 0;
+    const billCgst = isGst ? round2(safeBill.CGST) : 0;
+    const billSgst = isGst ? round2(safeBill.SGST) : 0;
+    const billIgst = isGst ? round2(safeBill.IGST) : 0;
+    const itemTaxSum = isGst ? round2(items.reduce((s0, it) => s0 + it.taxAmt, 0)) : 0;
+    const isIgst = isGst && billIgst > 0.004 && billCgst <= 0.004 && billSgst <= 0.004;
+    const finalCgst = isGst && !isIgst ? (billCgst > 0 ? billCgst : round2(itemTaxSum / 2)) : 0;
+    const finalSgst = isGst && !isIgst ? (billSgst > 0 ? billSgst : round2(itemTaxSum - finalCgst)) : 0;
+    const finalIgst = isGst && isIgst ? billIgst : 0;
+    const chAdjs = showPrices ? extractPdfAdjustments(ex) : [];
+    const chAdjNet = round2(chAdjs.reduce((a, r) => a + (r.type === "add" ? r.amount : -r.amount), 0));
+    const declaredValue = showPrices
+      ? (toNum(safeBill.GrandTotal) > 0
+        ? round2(safeBill.GrandTotal)
+        : (isGst ? round2(Math.max(0, sumTaxable + finalCgst + finalSgst + finalIgst + chAdjNet)) : Math.max(0, round2(sumTaxable - extraBillDisc + chAdjNet))))
+      : 0;
+
+    const fmtDisc = (it) => {
+      if (it.discAmt <= 0.004) return "-";
+      if (it.discType === "%" && it.discVal > 0) return `${it.discVal}%\n(${it.discAmt.toFixed(2)})`;
+      return it.discAmt.toFixed(2);
+    };
+
+    // Load Logo & optional Admin Website QR (NO shop UPI QR!)
+    const [logoInfo, websiteQrDataUrl] = await Promise.all([
+      measureLogo(s.LogoDataURL),
+      showBrand && cfg.WebsiteURL ? generateQrDataUrl(cfg.WebsiteURL) : Promise.resolve("")
+    ]);
+
+    const doc = createPdfDoc();
+
+    copyLabels.forEach((copyLabel, copyIdx) => {
+      if (copyIdx > 0) doc.addPage();
+      let y = drawCorporateHeader(doc, s, logoInfo, M_TOP);
+
+      // Top bordered title strip
+      const stripH = 11;
+      doc.setDrawColor(...C.border);
+      doc.setLineWidth(0.35);
+      doc.rect(M_L, y, W, stripH);
+
+      // Left: GSTIN / PAN (GST mode ONLY — strictly hidden in Non-GST mode)
+      if (isGst) {
+        const leftId = [
+          s.GSTIN ? `GSTIN: ${pdfText(s.GSTIN)}` : "",
+          s.PAN ? `PAN: ${pdfText(s.PAN)}` : ""
+        ].filter(Boolean);
+        if (leftId.length) {
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(7.0);
+          doc.setTextColor(...C.navy);
+          doc.text(leftId.slice(0, 2), M_L + 2.8, y + (leftId.length === 1 ? 6.4 : 4.6));
+        }
+      }
+
+      // Center: DELIVERY CHALLAN + subtle subtitle
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(12);
+      doc.setTextColor(...C.indigo);
+      doc.text("DELIVERY CHALLAN", M_L + W / 2, y + 5.3, { align: "center" });
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(6.8);
+      doc.setTextColor(...C.slate);
+      doc.text(
+        isGst ? "Goods Dispatch / Delivery Slip  •  Not a Tax Invoice" : "Goods Dispatch / Delivery Slip",
+        M_L + W / 2,
+        y + 9.0,
+        { align: "center" }
+      );
+
+      // Right: Copy Label
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(6.8);
+      doc.setTextColor(...C.tealDark);
+      doc.text(copyLabel, PAGE_W - M_R - 2.8, y + 6.4, { align: "right" });
+      y += stripH;
+
+      // 2-Column Consignee & Challan Meta Box
+      const colW = W / 2;
+      const partyRows = [["M/S", partyName]];
+      if (deliveryAddr) partyRows.push(["Deliver To", deliveryAddr]);
+      if (partyPhone) partyRows.push(["Phone", partyPhone]);
+      if (isGst && partyGstin) partyRows.push(["GSTIN", partyGstin]);
+      if (isGst && partyState) partyRows.push(["State", partyState]);
+
+      const metaRows = [
+        ["Challan No.", challanNo],
+        ["Challan Date", challanDate]
+      ];
+      if (refBillNo) metaRows.push(["Ref. Bill No.", refBillNo]);
+      if (refBillDate) metaRows.push(["Ref. Bill Date", refBillDate]);
+      if (transport) metaRows.push(["Transport", transport]);
+      if (lrNo) metaRows.push(["LR / Bilty No.", lrNo]);
+      if (vehicleNo) metaRows.push(["Vehicle No.", vehicleNo]);
+      if (isGst && ewayBillNo) metaRows.push(["E-Way Bill No.", ewayBillNo]);
+      if (packages) metaRows.push(["Packages", packages]);
+
+      doc.setFontSize(7.8);
+      let leftNeed = 9.0;
+      partyRows.forEach(([, v]) => { leftNeed += Math.max(4.1, doc.splitTextToSize(v, colW - 26).length * 3.5 + 0.8); });
+      let rightNeed = 4.0;
+      metaRows.forEach(([, v]) => { rightNeed += Math.max(4.1, doc.splitTextToSize(v, colW - 31).length * 3.4 + 0.7); });
+      const metaH = Math.max(24, leftNeed, rightNeed);
+
+      doc.setDrawColor(...C.border);
+      doc.rect(M_L, y, W, metaH);
+      doc.line(M_L + colW, y, M_L + colW, y + metaH);
+      doc.setFillColor(...C.tint);
+      doc.rect(M_L + 0.2, y + 0.2, colW - 0.4, 5.8, "F");
+      doc.line(M_L, y + 6.0, M_L + colW, y + 6.0);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.0);
+      doc.setTextColor(...C.navy);
+      doc.text("Consignee / Deliver To", M_L + colW / 2, y + 4.2, { align: "center" });
+
+      let py = y + 9.6;
+      partyRows.forEach(([k, v], idx) => {
+        doc.setFont("helvetica", "bold"); doc.setFontSize(7.3); doc.setTextColor(...C.slate);
+        doc.text(k, M_L + 2.5, py); doc.text(":", M_L + 21.5, py);
+        doc.setFont("helvetica", idx === 0 ? "bold" : "normal"); doc.setFontSize(idx === 0 ? 8.3 : 7.6); doc.setTextColor(...C.navy);
+        const lines = doc.splitTextToSize(v, colW - 26);
+        doc.text(lines, M_L + 23.8, py);
+        py += Math.max(4.1, lines.length * 3.5 + 0.8);
+      });
+
+      let my = y + 5.3;
+      metaRows.forEach(([k, v], idx) => {
+        doc.setFont("helvetica", "bold"); doc.setFontSize(7.3); doc.setTextColor(...C.slate);
+        doc.text(k, M_L + colW + 2.5, my); doc.text(":", M_L + colW + 27.5, my);
+        doc.setFont("helvetica", idx === 0 ? "bold" : "normal"); doc.setFontSize(7.7); doc.setTextColor(...C.navy);
+        const lines = doc.splitTextToSize(v, colW - 32);
+        doc.text(lines, M_L + colW + 29.8, my);
+        my += Math.max(4.0, lines.length * 3.4 + 0.7);
+      });
+      y += metaH;
+
+      // Items Table
+      let head;
+      let body;
+      let colStyles;
+      if (!showPrices) {
+        head = isGst
+          ? [["Sr.", "Description of Goods", "HSN/SAC", "Qty", "Unit", "Remarks"]]
+          : [["Sr.", "Description of Goods", "Qty", "Unit", "Remarks"]];
+        body = items.length > 0
+          ? items.map((it, idx) => isGst
+            ? [String(idx + 1), it.name, it.hsn || "-", Number.isInteger(it.qty) ? String(it.qty) : it.qty.toFixed(2), it.unit, it.remarks || ""]
+            : [String(idx + 1), it.name, Number.isInteger(it.qty) ? String(it.qty) : it.qty.toFixed(2), it.unit, it.remarks || ""])
+          : [isGst ? ["-", "No items", "-", "-", "-", ""] : ["-", "No items", "-", "-", ""]];
+        colStyles = isGst
+          ? { 0: { cellWidth: 10, halign: "center" }, 1: { cellWidth: 84 }, 2: { cellWidth: 24, halign: "center" }, 3: { cellWidth: 18, halign: "right", fontStyle: "bold" }, 4: { cellWidth: 18, halign: "center" }, 5: { cellWidth: 36 } }
+          : { 0: { cellWidth: 12, halign: "center" }, 1: { cellWidth: 98 }, 2: { cellWidth: 20, halign: "right", fontStyle: "bold" }, 3: { cellWidth: 20, halign: "center" }, 4: { cellWidth: 40 } };
+      } else {
+        head = isGst
+          ? [["Sr.", "Description of Goods", "HSN/SAC", "Qty", "Unit", "Rate", "Disc", "GST%", "Amount"]]
+          : [["Sr.", "Description of Goods", "Qty", "Unit", "Rate", "Disc", "Amount"]];
+        body = items.length > 0
+          ? items.map((it, idx) => isGst
+            ? [String(idx + 1), it.name, it.hsn || "-", Number.isInteger(it.qty) ? String(it.qty) : it.qty.toFixed(2), it.unit, it.rate.toFixed(2), fmtDisc(it), `${it.gstRate}%`, it.taxable.toFixed(2)]
+            : [String(idx + 1), it.name, Number.isInteger(it.qty) ? String(it.qty) : it.qty.toFixed(2), it.unit, it.rate.toFixed(2), fmtDisc(it), it.taxable.toFixed(2)])
+          : [isGst ? ["-", "No items", "-", "-", "-", "-", "-", "-", "-"] : ["-", "No items", "-", "-", "-", "-", "-"]];
+        colStyles = isGst
+          ? { 0: { cellWidth: 9, halign: "center" }, 1: { cellWidth: 55 }, 2: { cellWidth: 19, halign: "center" }, 3: { cellWidth: 13, halign: "right" }, 4: { cellWidth: 14, halign: "center" }, 5: { cellWidth: 19, halign: "right" }, 6: { cellWidth: 20, halign: "right" }, 7: { cellWidth: 14, halign: "center" }, 8: { cellWidth: 27, halign: "right", fontStyle: "bold" } }
+          : { 0: { cellWidth: 10, halign: "center" }, 1: { cellWidth: 74 }, 2: { cellWidth: 16, halign: "right" }, 3: { cellWidth: 16, halign: "center" }, 4: { cellWidth: 23, halign: "right" }, 5: { cellWidth: 23, halign: "right" }, 6: { cellWidth: 28, halign: "right", fontStyle: "bold" } };
+      }
+
+      doc.autoTable({
+        startY: y,
+        margin: { left: M_L, right: M_R, bottom: FOOTER_RESERVE + 4 },
+        tableWidth: W,
+        head,
+        body,
+        theme: "grid",
+        styles: { font: "helvetica", fontSize: 7.8, cellPadding: 2.3, textColor: C.navy, lineColor: C.borderSoft, lineWidth: 0.22 },
+        headStyles: { fillColor: C.tealSoft, textColor: C.indigo, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+        columnStyles: colStyles
+      });
+
+      const tableEndY = doc.lastAutoTable.finalY;
+      // Full-height clean border box feel (keep single page neat without overflow)
+      const desiredMinTableBottom = showPrices ? 196 : 210;
+      if (tableEndY < desiredMinTableBottom && tableEndY < PAGE_H - FOOTER_RESERVE - 44) {
+        doc.setDrawColor(...C.border);
+        doc.setLineWidth(0.3);
+        doc.rect(M_L, tableEndY, W, desiredMinTableBottom - tableEndY);
+        y = desiredMinTableBottom;
+      } else {
+        y = tableEndY;
+      }
+
+      // Summary Footer Row
+      if (!showPrices) {
+        doc.setFillColor(...C.tint);
+        doc.setDrawColor(...C.border);
+        doc.rect(M_L, y, W, 10, "FD");
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(8.8);
+        doc.setTextColor(...C.indigo);
+        const qtyDisp = Number.isInteger(totalQtyNum) ? String(totalQtyNum) : totalQtyNum.toFixed(2);
+        doc.text(`Total Qty: ${qtyDisp}${unitSummaryStr ? `  (${unitSummaryStr})` : ""}`, M_L + 3, y + 6.4);
+        if (packages) {
+          doc.setFontSize(8.2);
+          doc.setTextColor(...C.navy);
+          doc.text(`Packages: ${packages}`, PAGE_W - M_R - 3, y + 6.4, { align: "right" });
+        }
+        y += 10;
+      } else {
+        // Summary strip with Total Qty + Value breakup (NO bank/UPI QR)
+        const valRows = [];
+        if (isGst) {
+          valRows.push(["Taxable Value", fmtRs(sumTaxable)]);
+          if (isIgst) {
+            valRows.push(["IGST", fmtRs(finalIgst)]);
+          } else {
+            valRows.push(["CGST", fmtRs(finalCgst)]);
+            valRows.push(["SGST", fmtRs(finalSgst)]);
+          }
+        } else if (extraBillDisc > 0.004) {
+          valRows.push(["Sub Total", fmtRs(sumTaxable)]);
+          valRows.push(["Discount", `- ${fmtRs(extraBillDisc)}`]);
+        }
+        chAdjs.forEach((adj) => {
+          const isAdd = adj.type === "add";
+          valRows.push([`${adj.remark} (${isAdd ? "Add" : "Less"})`, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`]);
+        });
+        const sumH = Math.max(12, valRows.length * 4.5 + 9);
+        doc.setDrawColor(...C.border);
+        doc.rect(M_L, y, W, sumH);
+        const splitX = M_L + 114;
+        doc.line(splitX, y, splitX, y + sumH);
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(8.0);
+        doc.setTextColor(...C.navy);
+        const qtyDisp = Number.isInteger(totalQtyNum) ? String(totalQtyNum) : totalQtyNum.toFixed(2);
+        doc.text(`Total Qty: ${qtyDisp}${unitSummaryStr ? ` (${unitSummaryStr})` : ""}`, M_L + 3, y + 5.5);
+        if (packages) {
+          doc.setFont("helvetica", "normal"); doc.setFontSize(7.6); doc.setTextColor(...C.slate);
+          doc.text(`Packages: ${packages}`, M_L + 3, y + 10.2);
+        }
+        if (sumDisc > 0.004) {
+          doc.setFont("helvetica", "normal"); doc.setFontSize(7.3); doc.setTextColor(...C.slate);
+          doc.text(`Item Discount: ${fmtRs(sumDisc)}`, M_L + 3, y + (packages ? 14.5 : 10.2));
+        }
+
+        let vy = y + 4.8;
+        valRows.forEach(([lbl, val]) => {
+          doc.setFont("helvetica", "normal"); doc.setFontSize(7.6); doc.setTextColor(...C.slate);
+          doc.text(lbl, splitX + 3, vy);
+          doc.setFont("helvetica", "bold"); doc.setTextColor(...C.navy);
+          doc.text(val, PAGE_W - M_R - 3, vy, { align: "right" });
+          vy += 4.3;
+        });
+
+        doc.setFillColor(...C.tealSoft);
+        doc.rect(splitX, y + sumH - 7.5, PAGE_W - M_R - splitX, 7.5, "FD");
+        doc.setFont("helvetica", "bold"); doc.setFontSize(8.2); doc.setTextColor(...C.indigo);
+        doc.text("Declared / Approx Value", splitX + 3, y + sumH - 2.6);
+        doc.text(fmtRs(declaredValue), PAGE_W - M_R - 3, y + sumH - 2.6, { align: "right" });
+        y += sumH;
+
+        const words = numberToUpperIndianRupeesWords(declaredValue);
+        const wLines = doc.splitTextToSize(words, W - 8);
+        const wH = Math.max(9.5, wLines.length * 3.6 + 5.2);
+        doc.rect(M_L, y, W, wH);
+        doc.setFont("helvetica", "normal"); doc.setFontSize(6.7); doc.setTextColor(...C.muted);
+        doc.text("Declared Value in words", M_L + 3, y + 3.5);
+        doc.setFont("helvetica", "bold"); doc.setFontSize(7.8); doc.setTextColor(...C.navy);
+        doc.text(wLines, M_L + 3, y + 7.2);
+        y += wH;
+      }
+
+      // Bottom Remarks + Declaration + Receiver & Authorised Signatory
+      y = ensureSpace(doc, y, 36);
+      const declLines = [
+        ...(challanNotes ? [`Remarks: ${challanNotes}`] : []),
+        "Received the above goods in good order and condition."
+      ];
+      const remH = challanNotes ? 12 : 7.5;
+      doc.setDrawColor(...C.border);
+      doc.rect(M_L, y, W, remH);
+      doc.setFont("helvetica", challanNotes ? "normal" : "italic");
+      doc.setFontSize(7.6);
+      doc.setTextColor(...C.dark);
+      doc.text(doc.splitTextToSize(declLines.join("   |   "), W - 6), M_L + 3, y + 4.8);
+      y += remH;
+
+      const sigH = 26;
+      doc.rect(M_L, y, W, sigH);
+      doc.line(M_L + colW, y, M_L + colW, y + sigH);
+
+      // Left: Receiver's Signature & Stamp
+      doc.setFont("helvetica", "bold"); doc.setFontSize(7.8); doc.setTextColor(...C.navy);
+      doc.text("Receiver's Signature & Stamp", M_L + 4, y + 20.5);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(7.2); doc.setTextColor(...C.slate);
+      doc.text("Date / Time: _______________________", M_L + 4, y + 24.0);
+
+      // Right: For Business / Authorised Signatory
+      doc.setFont("helvetica", "bold"); doc.setFontSize(8.3); doc.setTextColor(...C.indigo);
+      doc.text(doc.splitTextToSize(`For ${bizName.toUpperCase()}`, colW - 8)[0], PAGE_W - M_R - 4, y + 6.5, { align: "right" });
+      doc.setFontSize(7.8); doc.setTextColor(...C.navy);
+      doc.text("Authorised Signatory", PAGE_W - M_R - 4, y + 22.5, { align: "right" });
+    });
+
+    drawAdminFooterBar(doc, cfg, websiteQrDataUrl, true);
+    doc.save(`Challan_${sanitizeFilename(challanNo, "CH")}_${sanitizeFilename(partyName, "Customer")}.pdf`);
+  }
+
+  /* ---------------------------------------------------------
+     INVENTORY / STOCK REPORT A4 PDF (GST & Non-GST, NO UPI QR)
+     --------------------------------------------------------- */
+  async function downloadStockReportPDF(items = [], settings = {}, mode = "GST", platformConfig = null) {
+    const isGst = mode === "GST";
+    const list = Array.isArray(items) ? items : [];
+    const s = settings && typeof settings === "object" ? settings : {};
+    const cfg = getStoredPlatformConfig(platformConfig);
+    const showBrand = String(cfg.ShowBrandingOnPDF || "Yes").trim().toLowerCase() === "yes";
+
+    const [logoInfo, websiteQrDataUrl] = await Promise.all([
+      measureLogo(s.LogoDataURL),
+      showBrand && cfg.WebsiteURL ? generateQrDataUrl(cfg.WebsiteURL) : Promise.resolve("")
+    ]);
+
+    const doc = createPdfDoc();
+    const bizName = pdfText(s.BusinessName, "BUSINESS NAME");
+    let y = drawCorporateHeader(doc, s, logoInfo, M_TOP);
+
+    // Title strip
+    doc.setDrawColor(...C.border);
+    doc.setLineWidth(0.35);
+    doc.rect(M_L, y, W, 9.5);
+    if (isGst && s.GSTIN) {
+      doc.setFont("helvetica", "bold"); doc.setFontSize(7.2); doc.setTextColor(...C.navy);
+      doc.text(`GSTIN: ${pdfText(s.GSTIN)}`, M_L + 3, y + 6.0);
+    }
+    doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(...C.indigo);
+    doc.text("STOCK SUMMARY REPORT", M_L + W / 2, y + 6.1, { align: "center" });
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.2); doc.setTextColor(...C.slate);
+    doc.text(`As on: ${fmtDateDisplay(new Date().toISOString().slice(0, 10))}`, PAGE_W - M_R - 3, y + 6.0, { align: "right" });
+    y += 9.5;
+
+    let goodsCount = 0;
+    let lowCount = 0;
+    let outCount = 0;
+    let totalValue = 0;
+
+    const rows = list.map((it, idx) => {
+      const isService = String(it.ItemType || "Goods").toLowerCase() === "service";
+      const cur = round2(it.CurrentStock);
+      const minAlert = round2(it.MinStockAlert ?? 5);
+      const buyRate = round2(it.PurchaseRate);
+      const saleRate = round2(it.SaleRate);
+      const valRate = buyRate > 0 ? buyRate : saleRate;
+      const stockVal = isService ? 0 : round2(Math.max(0, cur) * valRate);
+      if (!isService) {
+        goodsCount += 1;
+        if (cur <= 0) outCount += 1;
+        else if (cur <= minAlert) lowCount += 1;
+        totalValue = round2(totalValue + stockVal);
+      }
+      const stockTxt = isService ? "Service" : (Number.isInteger(cur) ? String(cur) : cur.toFixed(2));
+      return isGst
+        ? [
+            String(idx + 1),
+            pdfText(it.SKU, "-"),
+            pdfText(it.Name, "Item"),
+            pdfText(it.Category, "-"),
+            pdfText(it.HSN, "-"),
+            pdfText(it.Unit, "NOS"),
+            stockTxt,
+            buyRate.toFixed(2),
+            saleRate.toFixed(2),
+            isService ? "-" : stockVal.toFixed(2)
+          ]
+        : [
+            String(idx + 1),
+            pdfText(it.SKU, "-"),
+            pdfText(it.Name, "Item"),
+            pdfText(it.Category, "-"),
+            pdfText(it.Unit, "NOS"),
+            stockTxt,
+            buyRate.toFixed(2),
+            saleRate.toFixed(2),
+            isService ? "-" : stockVal.toFixed(2)
+          ];
+    });
+
+    // KPI Summary Strip
+    const stats = [
+      ["TOTAL ITEMS", String(list.length), C.navy],
+      ["GOODS TRACKED", String(goodsCount), C.navy],
+      ["LOW STOCK", String(lowCount), [180, 83, 9]],
+      ["OUT OF STOCK", String(outCount), C.red],
+      ["EST. STOCK VALUE", fmtRs(totalValue), C.emerald]
+    ];
+    const boxW = W / stats.length;
+    doc.setFillColor(...C.tintSoft);
+    doc.setDrawColor(...C.border);
+    doc.rect(M_L, y, W, 14, "FD");
+    for (let i = 1; i < stats.length; i += 1) doc.line(M_L + boxW * i, y, M_L + boxW * i, y + 14);
+    stats.forEach(([lbl, val, col], idx) => {
+      const cx = M_L + boxW * idx + boxW / 2;
+      doc.setFont("helvetica", "bold"); doc.setFontSize(6.2); doc.setTextColor(...C.muted);
+      doc.text(lbl, cx, y + 4.8, { align: "center" });
+      doc.setFontSize(idx === 4 ? 8.0 : 9.0); doc.setTextColor(...col);
+      doc.text(val, cx, y + 10.6, { align: "center" });
+    });
+    y += 17;
+
+    const head = isGst
+      ? [["Sr", "Item Code", "Item Name", "Category", "HSN", "Unit", "Current Stock", "Buy Rate", "Sale Rate", "Est. Stock Value"]]
+      : [["Sr", "Item Code", "Item Name", "Category", "Unit", "Current Stock", "Buy Rate", "Sale Rate", "Est. Stock Value"]];
+    const foot = isGst
+      ? [["", "", "Total Stock Valuation", "", "", "", "", "", "", fmtRs(totalValue)]]
+      : [["", "", "Total Stock Valuation", "", "", "", "", "", fmtRs(totalValue)]];
+
+    doc.autoTable({
+      startY: y,
+      margin: { left: M_L, right: M_R, bottom: FOOTER_RESERVE + 4 },
+      tableWidth: W,
+      head,
+      body: rows.length ? rows : [isGst ? ["-", "-", "No items in inventory", "-", "-", "-", "-", "-", "-", "-"] : ["-", "-", "No items in inventory", "-", "-", "-", "-", "-", "-"]],
+      foot,
+      theme: "grid",
+      styles: { font: "helvetica", fontSize: 7.2, cellPadding: 2.0, textColor: C.navy, lineColor: C.borderSoft, lineWidth: 0.2 },
+      headStyles: { fillColor: C.tealSoft, textColor: C.indigo, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+      footStyles: { fillColor: C.tint, textColor: C.indigo, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+      columnStyles: isGst
+        ? {
+            0: { cellWidth: 8, halign: "center" },
+            1: { cellWidth: 18 },
+            2: { cellWidth: 40 },
+            3: { cellWidth: 20 },
+            4: { cellWidth: 15, halign: "center" },
+            5: { cellWidth: 11, halign: "center" },
+            6: { cellWidth: 18, halign: "right", fontStyle: "bold" },
+            7: { cellWidth: 18, halign: "right" },
+            8: { cellWidth: 18, halign: "right" },
+            9: { cellWidth: 24, halign: "right", fontStyle: "bold" }
+          }
+        : {
+            0: { cellWidth: 9, halign: "center" },
+            1: { cellWidth: 20 },
+            2: { cellWidth: 47 },
+            3: { cellWidth: 23 },
+            4: { cellWidth: 13, halign: "center" },
+            5: { cellWidth: 20, halign: "right", fontStyle: "bold" },
+            6: { cellWidth: 18, halign: "right" },
+            7: { cellWidth: 18, halign: "right" },
+            8: { cellWidth: 22, halign: "right", fontStyle: "bold" }
+          }
+    });
+
+    y = ensureSpace(doc, doc.lastAutoTable.finalY + 8, 24);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.2); doc.setTextColor(...C.slate);
+    doc.text("Note: Est. Stock Value = max(0, Current Stock) x (Purchase Rate or Sale Rate).", M_L, y + 6);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8.2); doc.setTextColor(...C.indigo);
+    doc.text(`For ${bizName.toUpperCase()}`, PAGE_W - M_R - 3, y + 6, { align: "right" });
+    doc.setFontSize(7.4); doc.setTextColor(...C.navy);
+    doc.text("Authorised Signatory", PAGE_W - M_R - 3, y + 18, { align: "right" });
+
+    drawAdminFooterBar(doc, cfg, websiteQrDataUrl, true);
+    doc.save(`Stock_Report_${sanitizeFilename(bizName, "Shop")}_${new Date().toISOString().slice(0, 10)}.pdf`);
+  }
+
+  /* ---------------------------------------------------------
+     STRICT GST-ONLY "SEND TO CA" SUMMARY A4 PDF
+     NEVER includes Non-GST, passwords, stock logs, bank/UPI details, or shop UPI QR
+     --------------------------------------------------------- */
+  async function downloadCASummaryPDF(caPackage = {}, settings = {}, platformConfig = null) {
+    const pkg = caPackage && typeof caPackage === "object" ? caPackage : {};
+    const s = settings && typeof settings === "object" ? settings : {};
+    const cfg = getStoredPlatformConfig(platformConfig);
+    const showBrand = String(cfg.ShowBrandingOnPDF || "Yes").trim().toLowerCase() === "yes";
+    const meta = pkg.meta && typeof pkg.meta === "object" ? pkg.meta : {};
+    const sum = pkg.summary && typeof pkg.summary === "object" ? pkg.summary : {};
+
+    const bizName = pdfText(meta.BusinessName || s.BusinessName, "BUSINESS NAME");
+    const gstin = pdfText(meta.GSTIN || s.GSTIN, "-");
+    const pan = pdfText(meta.PAN || s.PAN, "-");
+    const fromDate = pdfText(meta.fromDate || pkg.fromDate, "");
+    const toDate = pdfText(meta.toDate || pkg.toDate, "");
+    const periodLabel = fromDate && toDate ? `${fmtDateDisplay(fromDate)} to ${fmtDateDisplay(toDate)}` : "Selected Period";
+
+    // NO shop logo or UPI QR required — privacy-clean CA summary (optional Admin footer QR only)
+    const websiteQrDataUrl = showBrand && cfg.WebsiteURL ? await generateQrDataUrl(cfg.WebsiteURL) : "";
+
+    const doc = createPdfDoc();
+    let y = M_TOP;
+
+    // Header Banner
+    doc.setFillColor(...C.indigo);
+    doc.rect(M_L, y, W, 20, "F");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(14); doc.setTextColor(255, 255, 255);
+    doc.text(doc.splitTextToSize(bizName.toUpperCase(), W - 12)[0], M_L + 4, y + 8.5);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(220, 235, 255);
+    doc.text("GST FILING SUMMARY FOR CHARTERED ACCOUNTANT (GST-ONLY)", M_L + 4, y + 14.5);
+    y += 20;
+
+    // Meta box
+    doc.setDrawColor(...C.border); doc.setLineWidth(0.3);
+    doc.setFillColor(...C.tintSoft); doc.rect(M_L, y, W, 14, "FD");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8.0); doc.setTextColor(...C.navy);
+    doc.text(`GSTIN: ${gstin}`, M_L + 3, y + 5.5);
+    doc.text(`PAN: ${pan}`, M_L + 75, y + 5.5);
+    doc.text(`Period: ${periodLabel}`, PAGE_W - M_R - 3, y + 5.5, { align: "right" });
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.4); doc.setTextColor(...C.slate);
+    doc.text(`Generated on: ${fmtDateDisplay(new Date().toISOString().slice(0, 10))}`, M_L + 3, y + 10.8);
+    if (s.CAName) doc.text(`Prepared for: ${pdfText(s.CAName)}`, PAGE_W - M_R - 3, y + 10.8, { align: "right" });
+    y += 18;
+
+    // Compact Tax Summary Table
+    const nVal = (v) => round2(toNum(v));
+    const salesB2B = Array.isArray(pkg.salesB2B) ? pkg.salesB2B : [];
+    const salesB2C = Array.isArray(pkg.salesB2C) ? pkg.salesB2C : [];
+    const salesNotes = Array.isArray(pkg.salesNotes) ? pkg.salesNotes : [];
+    const purchases = Array.isArray(pkg.purchases) ? pkg.purchases : [];
+    const purNotes = Array.isArray(pkg.purchaseNotes) ? pkg.purchaseNotes : [];
+    const gstExp = Array.isArray(pkg.gstExpenses) ? pkg.gstExpenses : [];
+
+    const sumCols = (arr) => arr.reduce((a, r) => ({
+      count: a.count + 1,
+      taxable: round2(a.taxable + nVal(r.TaxableAmount ?? r.taxable ?? r.Taxable)),
+      cgst: round2(a.cgst + nVal(r.CGST ?? r.cgst)),
+      sgst: round2(a.sgst + nVal(r.SGST ?? r.sgst)),
+      igst: round2(a.igst + nVal(r.IGST ?? r.igst)),
+      total: round2(a.total + nVal(r.GrandTotal ?? r.total ?? r.Total))
+    }), { count: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, total: 0 });
+
+    const sB2B = sum.salesB2B || sumCols(salesB2B);
+    const sB2C = sum.salesB2C || sumCols(salesB2C);
+    const sCN = sum.salesCN || sumCols(salesNotes.filter((n) => String(n.NoteType).toLowerCase() === "credit"));
+    const sDN = sum.salesDN || sumCols(salesNotes.filter((n) => String(n.NoteType).toLowerCase() === "debit"));
+    const sPur = sum.purchases || sumCols(purchases);
+    const sPRN = sum.purchaseReturns || sumCols(purNotes.filter((n) => String(n.NoteType).toLowerCase() === "debit"));
+    const sPCN = sum.purchaseCharges || sumCols(purNotes.filter((n) => String(n.NoteType).toLowerCase() === "credit"));
+    const sExp = sum.gstExpenses || {
+      count: gstExp.length,
+      taxable: round2(gstExp.reduce((a, r) => a + nVal(r.TaxableAmount ?? r.Amount), 0)),
+      cgst: round2(gstExp.reduce((a, r) => a + nVal(r.GSTAmount) / 2, 0)),
+      sgst: round2(gstExp.reduce((a, r) => a + nVal(r.GSTAmount) / 2, 0)),
+      igst: 0,
+      total: round2(gstExp.reduce((a, r) => a + nVal(r.GrandTotal), 0))
+    };
+
+    const outputGst = sum.outputGst !== undefined
+      ? nVal(sum.outputGst)
+      : round2((sB2B.cgst + sB2B.sgst + sB2B.igst) + (sB2C.cgst + sB2C.sgst + sB2C.igst) - (sCN.cgst + sCN.sgst + sCN.igst) + (sDN.cgst + sDN.sgst + sDN.igst));
+    const inputGst = sum.inputGst !== undefined
+      ? nVal(sum.inputGst)
+      : round2((sPur.cgst + sPur.sgst + sPur.igst) - (sPRN.cgst + sPRN.sgst + sPRN.igst) + (sPCN.cgst + sPCN.sgst + sPCN.igst) + (sExp.cgst + sExp.sgst + sExp.igst));
+    const netGst = round2(outputGst - inputGst);
+
+    const rowOf = (lbl, o) => [lbl, String(o.count || 0), nVal(o.taxable).toFixed(2), nVal(o.cgst).toFixed(2), nVal(o.sgst).toFixed(2), nVal(o.igst).toFixed(2), nVal(o.total).toFixed(2)];
+    const taxBody = [
+      rowOf("Sales B2B (GSTIN)", sB2B),
+      rowOf("Sales B2C (Unregistered)", sB2C),
+      rowOf("Sales Credit Notes (-)", sCN),
+      rowOf("Sales Debit Notes (+)", sDN),
+      rowOf("Purchases (GSTR-2B)", sPur),
+      rowOf("Purchase Returns / DN (-)", sPRN),
+      rowOf("Purchase Charges / CN (+)", sPCN)
+    ];
+    if ((sExp.count || 0) > 0 || nVal(sExp.total) > 0) {
+      taxBody.push(rowOf("GST Expenses (ITC Est.)", sExp));
+    }
+
+    doc.autoTable({
+      startY: y,
+      margin: { left: M_L, right: M_R, bottom: FOOTER_RESERVE + 4 },
+      tableWidth: W,
+      head: [["Particulars", "Docs", "Taxable (Rs.)", "CGST (Rs.)", "SGST (Rs.)", "IGST (Rs.)", "Total (Rs.)"]],
+      body: taxBody,
+      theme: "grid",
+      styles: { font: "helvetica", fontSize: 7.8, cellPadding: 2.3, textColor: C.navy, lineColor: C.borderSoft, lineWidth: 0.2 },
+      headStyles: { fillColor: C.tealSoft, textColor: C.indigo, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+      columnStyles: {
+        0: { cellWidth: 56 },
+        1: { cellWidth: 14, halign: "center" },
+        2: { cellWidth: 26, halign: "right" },
+        3: { cellWidth: 22, halign: "right" },
+        4: { cellWidth: 22, halign: "right" },
+        5: { cellWidth: 22, halign: "right" },
+        6: { cellWidth: 28, halign: "right", fontStyle: "bold" }
+      }
+    });
+    y = doc.lastAutoTable.finalY + 5;
+
+    // Output vs Input vs Net GST strip
+    const estBox = [
+      ["EST. OUTPUT GST", fmtRs(outputGst), C.navy],
+      ["EST. INPUT GST (ITC)", fmtRs(inputGst), C.emerald],
+      [netGst >= 0 ? "EST. NET GST PAYABLE" : "EST. EXCESS ITC", fmtRs(Math.abs(netGst)), netGst >= 0 ? C.red : C.emerald]
+    ];
+    const ew = W / 3;
+    doc.setFillColor(...C.white); doc.setDrawColor(...C.border); doc.rect(M_L, y, W, 15, "FD");
+    doc.line(M_L + ew, y, M_L + ew, y + 15);
+    doc.line(M_L + ew * 2, y, M_L + ew * 2, y + 15);
+    estBox.forEach(([lbl, val, col], i) => {
+      const cx = M_L + ew * i + ew / 2;
+      doc.setFont("helvetica", "bold"); doc.setFontSize(6.6); doc.setTextColor(...C.muted);
+      doc.text(lbl, cx, y + 5.0, { align: "center" });
+      doc.setFontSize(9.5); doc.setTextColor(...col);
+      doc.text(val, cx, y + 11.2, { align: "center" });
+    });
+    y += 20;
+
+    // Optional HSN Summary Table
+    const hsnRows = Array.isArray(pkg.hsnSummary) ? pkg.hsnSummary : [];
+    if (hsnRows.length > 0) {
+      y = ensureSpace(doc, y, 28);
+      doc.setFont("helvetica", "bold"); doc.setFontSize(9.2); doc.setTextColor(...C.indigo);
+      doc.text("HSN-wise Sales Summary", M_L, y);
+      y += 3;
+      doc.autoTable({
+        startY: y,
+        margin: { left: M_L, right: M_R, bottom: FOOTER_RESERVE + 4 },
+        tableWidth: W,
+        head: [["HSN/SAC", "Unit", "Total Qty", "Taxable (Rs.)", "GST %", "CGST", "SGST", "IGST", "Total Tax"]],
+        body: hsnRows.map((h) => [
+          pdfText(h.HSN || h.hsn, "-"),
+          pdfText(h.Unit || h.unit, "NOS"),
+          String(round2(h.TotalQty ?? h.qty)),
+          nVal(h.TaxableAmount ?? h.taxable).toFixed(2),
+          `${nVal(h.GSTRate ?? h.gstRate)}%`,
+          nVal(h.CGST ?? h.cgst).toFixed(2),
+          nVal(h.SGST ?? h.sgst).toFixed(2),
+          nVal(h.IGST ?? h.igst).toFixed(2),
+          nVal(h.TotalTax ?? (nVal(h.CGST ?? h.cgst) + nVal(h.SGST ?? h.sgst) + nVal(h.IGST ?? h.igst))).toFixed(2)
+        ]),
+        theme: "grid",
+        styles: { font: "helvetica", fontSize: 7.2, cellPadding: 2.0, textColor: C.navy, lineColor: C.borderSoft, lineWidth: 0.2 },
+        headStyles: { fillColor: C.tint, textColor: C.navy, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+        columnStyles: { 0: { cellWidth: 22, halign: "center" }, 1: { cellWidth: 14, halign: "center" }, 2: { cellWidth: 18, halign: "right" }, 3: { cellWidth: 28, halign: "right" }, 4: { cellWidth: 15, halign: "center" }, 5: { cellWidth: 22, halign: "right" }, 6: { cellWidth: 22, halign: "right" }, 7: { cellWidth: 22, halign: "right" }, 8: { cellWidth: 27, halign: "right", fontStyle: "bold" } }
+      });
+      y = doc.lastAutoTable.finalY + 6;
+    }
+
+    // Privacy & Verification Disclaimer Box
+    y = ensureSpace(doc, y, 22);
+    doc.setFillColor(...C.tintSoft); doc.setDrawColor(...C.border);
+    doc.rect(M_L, y, W, 16, "FD");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.6); doc.setTextColor(...C.indigo);
+    doc.text("Privacy & Filing Verification Note:", M_L + 3, y + 5.2);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.4); doc.setTextColor(...C.dark);
+    doc.text("No Non-GST or private stock/password data included. Please cross-verify with GSTR-2B/portal before filing.", M_L + 3, y + 10.6);
+
+    drawAdminFooterBar(doc, cfg, websiteQrDataUrl, true);
+    doc.save(`CA_GST_Summary_${sanitizeFilename(bizName, "Shop")}_${sanitizeFilename(fromDate || "from", "from")}_to_${sanitizeFilename(toDate || "to", "to")}.pdf`);
+  }
+
   global.BillingPDF = {
     downloadBillPDF,
     downloadNotePDF,
     downloadPartyStatementPDF,
+    downloadPurchasePDF,
+    downloadPurchaseNotePDF,
+    downloadSupplierStatementPDF,
+    downloadExpensePDF,
+    downloadJournalVoucherPDF,
+    downloadChallanPDF,
+    downloadStockReportPDF,
+    downloadCASummaryPDF,
     generateUpiQrDataUrl,
     buildUpiUri,
     numberToIndianWords,
