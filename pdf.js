@@ -131,16 +131,107 @@
     return parseJsonSafe(extraRaw, false);
   }
 
-  function extractPdfAdjustments(extraObj) {
+  function buildItemMetaLine(it) {
+    if (!it || typeof it !== "object") return "";
+    const parts = [];
+    const note = pdfText(it.metaNote || it.sizeNote || "");
+    const m = it.meta && typeof it.meta === "object" ? it.meta : {};
+    const design = pdfText(it.designNo || m.designNo || "");
+    const color = pdfText(it.color || m.color || "");
+    const cut = pdfText(it.cut || m.cut || "");
+    const size = pdfText(it.size || m.size || "");
+    const finish = pdfText(it.finish || m.finish || "");
+    const lotNo = pdfText(it.lotNo || m.lotNo || "");
+    const mrp = toNum(it.mrp ?? m.mrp ?? 0);
+    const batch = pdfText(it.batchNo || m.batchNo || "");
+    const exp = fmtDateDisplay(it.expiryDate || m.expiryDate || "");
+    const brandModel = pdfText(it.brandModel || m.brandModel || "");
+    const serial = pdfText(it.serialNo || m.serialNo || "");
+    const war = pdfText(it.warrantyMonths ?? m.warrantyMonths ?? "");
+
+    if (design) parts.push(`Design: ${design}`);
+    if (color) parts.push(`Color: ${color}`);
+    if (cut) parts.push(`Cut: ${cut}`);
+    if (size && !note.includes(size)) parts.push(`Size: ${size}`);
+    if (note) parts.push(note);
+    if (finish) parts.push(finish);
+    if (lotNo) parts.push(`Lot: ${lotNo}`);
+    if (mrp > 0) parts.push(`MRP: ${fmtRs(mrp)}`);
+    if (batch) parts.push(`Batch: ${batch}`);
+    if (exp && exp !== "-") parts.push(`Exp: ${exp}`);
+    if (brandModel) parts.push(brandModel);
+    if (serial) parts.push(`IMEI/SN: ${serial}`);
+    if (war && toNum(war) > 0) parts.push(`Warranty: ${war} Mo`);
+    return parts.join(" | ");
+  }
+
+  function formatItemDescWithMeta(it) {
+    const base = pdfText(it && it.name, "-");
+    const meta = buildItemMetaLine(it);
+    return meta ? `${base}\n${meta}` : base;
+  }
+
+  function extractPdfAdjustments(extraObj, isGst = false, isIgst = false) {
     const arr = extraObj && Array.isArray(extraObj.adjustments) ? extraObj.adjustments : [];
     return arr
+      .filter((a) => a && typeof a === "object")
       .map((a) => {
-        const type = String(a && a.type || "add").toLowerCase() === "less" ? "less" : "add";
+        const type = String((a && a.type) || "add").toLowerCase() === "less" ? "less" : "add";
+        const sign = type === "less" ? -1 : 1;
         const amount = Math.max(0, round2(toNum(a && a.amount)));
         const remark = pdfText(a && a.remark, type === "add" ? "Extra Charge" : "Adjustment Less");
-        return { remark, type, amount };
+        // Backward compatibility: legacy rows without applyGst / taxMode default to post-tax (No GST)
+        const hasTaxFlag = a.applyGst !== undefined || a.taxMode !== undefined;
+        const rawApply = hasTaxFlag
+          ? Boolean(
+              a.applyGst === true ||
+              String(a.applyGst).toLowerCase() === "true" ||
+              String(a.taxMode || "").toLowerCase() === "taxable"
+            )
+          : false;
+        const applyGst = Boolean(isGst && rawApply);
+        const gstPct = applyGst ? Math.max(0, toNum(a.gstPct ?? a.gstRate ?? 0)) : 0;
+        const hsn = applyGst ? pdfText(a.hsn || a.sac, "") : "";
+        let cgst = 0;
+        let sgst = 0;
+        let igst = 0;
+        if (applyGst && amount > 0.004) {
+          const taxTotal = round2((amount * gstPct) / 100);
+          if (isIgst) {
+            igst = sign * taxTotal;
+          } else {
+            const half = round2(taxTotal / 2);
+            cgst = sign * half;
+            sgst = sign * round2(taxTotal - half);
+          }
+        }
+        return {
+          remark,
+          type,
+          sign,
+          amount,
+          applyGst,
+          gstPct,
+          hsn,
+          cgst,
+          sgst,
+          igst,
+          taxTotal: round2(cgst + sgst + igst)
+        };
       })
       .filter((a) => a.amount > 0.004);
+  }
+
+  function mergeAdjIntoHsnMap(hsnMap, taxableAdjs) {
+    if (!hsnMap || !Array.isArray(taxableAdjs) || taxableAdjs.length === 0) return;
+    taxableAdjs.forEach((adj) => {
+      const hsnKey = adj.hsn || "OTHER";
+      const prev = hsnMap.get(hsnKey) || { hsn: hsnKey, taxable: 0, tax: 0, rates: new Set() };
+      prev.taxable = round2(prev.taxable + adj.sign * adj.amount);
+      prev.tax = round2(prev.tax + adj.taxTotal);
+      prev.rates.add(adj.gstPct);
+      hsnMap.set(hsnKey, prev);
+    });
   }
 
   function sanitizeFilename(name, fallback = "Document") {
@@ -635,7 +726,7 @@
 
         return [
           String(idx + 1),
-          pdfText(it.name, "-"),
+          formatItemDescWithMeta(it),
           pdfText(it.hsn, "-"),
           `${fmtQtyNum(qty)} ${unit}`,
           fmtRs(rate),
@@ -648,7 +739,7 @@
       computedTaxable = round2(computedTaxable + amount);
       return [
         String(idx + 1),
-        pdfText(it.name, "-"),
+        formatItemDescWithMeta(it),
         `${fmtQtyNum(qty)} ${unit}`,
         fmtRs(rate),
         discLabel,
@@ -663,29 +754,42 @@
         : totalItemDisc + billExtraDiscount
     );
 
-    const subTotalTaxable = isGst
-      ? (toNum(safeBill.TaxableAmount) > 0 ? round2(safeBill.TaxableAmount) : computedTaxable)
-      : (toNum(safeBill.SubTotal) > 0 ? round2(safeBill.SubTotal) : computedTaxable);
-
     let cgst = isGst ? round2(safeBill.CGST) : 0;
     let sgst = isGst ? round2(safeBill.SGST) : 0;
     let igst = isGst ? round2(safeBill.IGST) : 0;
-    if (isGst && cgst === 0 && sgst === 0 && igst === 0 && computedTax > 0) {
-      cgst = round2(computedTax / 2);
-      sgst = round2(computedTax - cgst);
+    const isIgstHint = isGst && igst > 0.004 && cgst <= 0.004 && sgst <= 0.004;
+    const billAdjs = isNote ? [] : extractPdfAdjustments(extra, isGst, isIgstHint);
+    const billTaxAdjs = billAdjs.filter((a) => a.applyGst);
+    const billPostAdjs = billAdjs.filter((a) => !a.applyGst);
+    const billAdjTaxableNet = round2(billTaxAdjs.reduce((a, r) => a + r.sign * r.amount, 0));
+    const billAdjCgstNet = round2(billTaxAdjs.reduce((a, r) => a + r.cgst, 0));
+    const billAdjSgstNet = round2(billTaxAdjs.reduce((a, r) => a + r.sgst, 0));
+    const billAdjIgstNet = round2(billTaxAdjs.reduce((a, r) => a + r.igst, 0));
+    const billPostAdjNet = round2(billPostAdjs.reduce((a, r) => a + r.sign * r.amount, 0));
+
+    const subTotalTaxable = isGst
+      ? (toNum(safeBill.TaxableAmount) > 0 ? round2(safeBill.TaxableAmount) : round2(computedTaxable + billAdjTaxableNet))
+      : (toNum(safeBill.SubTotal) > 0 ? round2(safeBill.SubTotal) : computedTaxable);
+
+    if (isGst && cgst === 0 && sgst === 0 && igst === 0 && (computedTax > 0 || billTaxAdjs.length > 0)) {
+      cgst = round2(computedTax / 2 + billAdjCgstNet);
+      sgst = round2((computedTax - round2(computedTax / 2)) + billAdjSgstNet);
+      igst = round2(billAdjIgstNet);
     }
     const isIgst = isGst && igst > 0.004 && cgst <= 0.004 && sgst <= 0.004;
     const totalTaxAmt = isGst ? round2(cgst + sgst + igst) : 0;
     const roundOff = isGst ? round2(safeBill.RoundOff) : 0;
 
-    const billAdjs = isNote ? [] : extractPdfAdjustments(extra);
-    const billAdjNet = round2(billAdjs.reduce((a, r) => a + (r.type === "add" ? r.amount : -r.amount), 0));
+    if (isGst && billTaxAdjs.length > 0) {
+      mergeAdjIntoHsnMap(hsnMap, billTaxAdjs);
+    }
+
     const grandTotal =
       toNum(safeBill.GrandTotal) > 0
         ? round2(safeBill.GrandTotal)
         : isGst
-        ? Math.round(Math.max(0, subTotalTaxable + totalTaxAmt + billAdjNet))
-        : Math.max(0, round2(subTotalTaxable - billExtraDiscount + billAdjNet));
+        ? Math.round(Math.max(0, subTotalTaxable + totalTaxAmt + billPostAdjNet))
+        : Math.max(0, round2(subTotalTaxable - billExtraDiscount + billPostAdjNet));
 
     const hasPaySummary =
       safeBill.PaidAmount !== undefined &&
@@ -952,6 +1056,15 @@
     // Inside bottom of item box: Right-aligned subtotal & tax/discount breakup lines
     const breakupLines = [];
     if (isGst) {
+      if (billTaxAdjs.length > 0) {
+        breakupLines.push(["Items Taxable", fmtRs(computedTaxable), false]);
+        billTaxAdjs.forEach((adj) => {
+          const isAdd = adj.type === "add";
+          const hsnTag = adj.hsn ? ` [${adj.hsn}]` : "";
+          const lbl = `${adj.remark}${hsnTag} (${isAdd ? "Add" : "Less"} ${adj.gstPct}% GST)`;
+          breakupLines.push([lbl, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`, !isAdd]);
+        });
+      }
       breakupLines.push(["Taxable Amount", fmtRs(subTotalTaxable), false]);
       if (isIgst) {
         breakupLines.push(["Add: IGST", fmtRs(igst), false]);
@@ -959,17 +1072,22 @@
         breakupLines.push(["Add: CGST", fmtRs(cgst), false]);
         breakupLines.push(["Add: SGST", fmtRs(sgst), false]);
       }
+      billPostAdjs.forEach((adj) => {
+        const isAdd = adj.type === "add";
+        const lbl = `${adj.remark} (${isAdd ? "Add" : "Less"})`;
+        breakupLines.push([lbl, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`, !isAdd]);
+      });
     } else {
       breakupLines.push(["Sub Total", fmtRs(subTotalTaxable), false]);
       if (billExtraDiscount > 0.004) {
         breakupLines.push(["Less: Extra Bill Discount", `- ${fmtRs(billExtraDiscount)}`, true]);
       }
+      billPostAdjs.forEach((adj) => {
+        const isAdd = adj.type === "add";
+        const lbl = `${adj.remark} (${isAdd ? "Add" : "Less"})`;
+        breakupLines.push([lbl, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`, !isAdd]);
+      });
     }
-    billAdjs.forEach((adj) => {
-      const isAdd = adj.type === "add";
-      const lbl = `${adj.remark} (${isAdd ? "Add" : "Less"})`;
-      breakupLines.push([lbl, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`, !isAdd]);
-    });
     if (isGst && Math.abs(roundOff) >= 0.005) {
       breakupLines.push(["Round Off", `${roundOff >= 0 ? "+" : "-"}${fmtRs(Math.abs(roundOff))}`, false]);
     }
@@ -1672,31 +1790,42 @@
         prev.tax = round2(prev.tax + taxAmt);
         prev.rates.add(gRate);
         hsnMap.set(hsnKey, prev);
-        return [String(idx + 1), pdfText(it.name, "-"), pdfText(it.hsn, "-"), `${fmtQtyNum(qty)} ${unit}`, fmtRs(rate), discLabel, fmtRs(lineNet)];
+        return [String(idx + 1), formatItemDescWithMeta(it), pdfText(it.hsn, "-"), `${fmtQtyNum(qty)} ${unit}`, fmtRs(rate), discLabel, fmtRs(lineNet)];
       }
       const amount = it.total != null ? round2(it.total) : lineNet;
       computedTaxable = round2(computedTaxable + amount);
-      return [String(idx + 1), pdfText(it.name, "-"), `${fmtQtyNum(qty)} ${unit}`, fmtRs(rate), discLabel, fmtRs(amount)];
+      return [String(idx + 1), formatItemDescWithMeta(it), `${fmtQtyNum(qty)} ${unit}`, fmtRs(rate), discLabel, fmtRs(amount)];
     });
 
     const extraDisc = !isGst ? Math.max(0, round2(safeRec.Discount)) : 0;
     const totalDiscount = round2(safeRec.TotalDiscount != null && toNum(safeRec.TotalDiscount) > 0 ? safeRec.TotalDiscount : totalItemDisc + extraDisc);
-    const subTotal = isGst
-      ? (toNum(safeRec.TaxableAmount) > 0 ? round2(safeRec.TaxableAmount) : computedTaxable)
-      : (toNum(safeRec.SubTotal) > 0 ? round2(safeRec.SubTotal) : computedTaxable);
     let cgst = isGst ? round2(safeRec.CGST) : 0;
     let sgst = isGst ? round2(safeRec.SGST) : 0;
     let igst = isGst ? round2(safeRec.IGST) : 0;
-    if (isGst && cgst === 0 && sgst === 0 && igst === 0 && computedTax > 0) {
-      cgst = round2(computedTax / 2);
-      sgst = round2(computedTax - cgst);
+    const isIgstHint = isGst && igst > 0.004 && cgst <= 0.004 && sgst <= 0.004;
+    const purAdjs = isNote ? [] : extractPdfAdjustments(extra, isGst, isIgstHint);
+    const purTaxAdjs = purAdjs.filter((a) => a.applyGst);
+    const purPostAdjs = purAdjs.filter((a) => !a.applyGst);
+    const purAdjTaxableNet = round2(purTaxAdjs.reduce((a, r) => a + r.sign * r.amount, 0));
+    const purAdjCgstNet = round2(purTaxAdjs.reduce((a, r) => a + r.cgst, 0));
+    const purAdjSgstNet = round2(purTaxAdjs.reduce((a, r) => a + r.sgst, 0));
+    const purAdjIgstNet = round2(purTaxAdjs.reduce((a, r) => a + r.igst, 0));
+    const purPostAdjNet = round2(purPostAdjs.reduce((a, r) => a + r.sign * r.amount, 0));
+    const subTotal = isGst
+      ? (toNum(safeRec.TaxableAmount) > 0 ? round2(safeRec.TaxableAmount) : round2(computedTaxable + purAdjTaxableNet))
+      : (toNum(safeRec.SubTotal) > 0 ? round2(safeRec.SubTotal) : computedTaxable);
+    if (isGst && cgst === 0 && sgst === 0 && igst === 0 && (computedTax > 0 || purTaxAdjs.length > 0)) {
+      cgst = round2(computedTax / 2 + purAdjCgstNet);
+      sgst = round2((computedTax - round2(computedTax / 2)) + purAdjSgstNet);
+      igst = round2(purAdjIgstNet);
     }
     const isIgst = isGst && igst > 0.004 && cgst <= 0.004 && sgst <= 0.004;
     const totalTaxAmt = isGst ? round2(cgst + sgst + igst) : 0;
     const roundOff = isGst ? round2(safeRec.RoundOff) : 0;
-    const purAdjs = isNote ? [] : extractPdfAdjustments(extra);
-    const purAdjNet = round2(purAdjs.reduce((a, r) => a + (r.type === "add" ? r.amount : -r.amount), 0));
-    const grandTotal = toNum(safeRec.GrandTotal) > 0 ? round2(safeRec.GrandTotal) : isGst ? Math.round(Math.max(0, subTotal + totalTaxAmt + purAdjNet)) : Math.max(0, round2(subTotal - extraDisc + purAdjNet));
+    if (isGst && purTaxAdjs.length > 0) {
+      mergeAdjIntoHsnMap(hsnMap, purTaxAdjs);
+    }
+    const grandTotal = toNum(safeRec.GrandTotal) > 0 ? round2(safeRec.GrandTotal) : isGst ? Math.round(Math.max(0, subTotal + totalTaxAmt + purPostAdjNet)) : Math.max(0, round2(subTotal - extraDisc + purPostAdjNet));
     const paidOut = safeRec.PaidAmount !== undefined && safeRec.PaidAmount !== null && safeRec.PaidAmount !== "" ? round2(safeRec.PaidAmount) : round2(safeRec.PaidAtCreation);
     const balanceDue = safeRec.BalanceDue !== undefined && safeRec.BalanceDue !== null && safeRec.BalanceDue !== "" ? Math.max(0, round2(safeRec.BalanceDue)) : Math.max(0, round2(grandTotal - paidOut));
 
@@ -1845,13 +1974,31 @@
       y = targetBottom;
     }
 
-    const breakupLines = isGst
-      ? [["Taxable Amount", fmtRs(subTotal), false], ...(isIgst ? [["Add: IGST", fmtRs(igst), false]] : [["Add: CGST", fmtRs(cgst), false], ["Add: SGST", fmtRs(sgst), false]])]
-      : [["Sub Total", fmtRs(subTotal), false], ...(extraDisc > 0.004 ? [["Less: Extra Discount", `- ${fmtRs(extraDisc)}`, true]] : [])];
-    purAdjs.forEach((adj) => {
-      const isAdd = adj.type === "add";
-      breakupLines.push([`${adj.remark} (${isAdd ? "Add" : "Less"})`, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`, !isAdd]);
-    });
+    const breakupLines = [];
+    if (isGst) {
+      if (purTaxAdjs.length > 0) {
+        breakupLines.push(["Items Taxable", fmtRs(computedTaxable), false]);
+        purTaxAdjs.forEach((adj) => {
+          const isAdd = adj.type === "add";
+          const hsnTag = adj.hsn ? ` [${adj.hsn}]` : "";
+          breakupLines.push([`${adj.remark}${hsnTag} (${isAdd ? "Add" : "Less"} ${adj.gstPct}% GST)`, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`, !isAdd]);
+        });
+      }
+      breakupLines.push(["Taxable Amount", fmtRs(subTotal), false]);
+      if (isIgst) breakupLines.push(["Add: IGST", fmtRs(igst), false]);
+      else { breakupLines.push(["Add: CGST", fmtRs(cgst), false]); breakupLines.push(["Add: SGST", fmtRs(sgst), false]); }
+      purPostAdjs.forEach((adj) => {
+        const isAdd = adj.type === "add";
+        breakupLines.push([`${adj.remark} (${isAdd ? "Add" : "Less"})`, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`, !isAdd]);
+      });
+    } else {
+      breakupLines.push(["Sub Total", fmtRs(subTotal), false]);
+      if (extraDisc > 0.004) breakupLines.push(["Less: Extra Discount", `- ${fmtRs(extraDisc)}`, true]);
+      purPostAdjs.forEach((adj) => {
+        const isAdd = adj.type === "add";
+        breakupLines.push([`${adj.remark} (${isAdd ? "Add" : "Less"})`, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`, !isAdd]);
+      });
+    }
     if (isGst && Math.abs(roundOff) >= 0.005) {
       breakupLines.push(["Round Off", `${roundOff >= 0 ? "+" : "-"}${fmtRs(Math.abs(roundOff))}`, false]);
     }
@@ -2392,7 +2539,7 @@
       const gstRate = isGst ? Math.max(0, toNum(it.gstRate)) : 0;
       const taxAmt = isGst ? round2((taxable * gstRate) / 100) : 0;
       return {
-        name: pdfText(it.name, "Item"),
+        name: formatItemDescWithMeta(it),
         hsn: isGst ? pdfText(it.hsn) : "",
         qty,
         unit,
@@ -2426,15 +2573,22 @@
     const billIgst = isGst ? round2(safeBill.IGST) : 0;
     const itemTaxSum = isGst ? round2(items.reduce((s0, it) => s0 + it.taxAmt, 0)) : 0;
     const isIgst = isGst && billIgst > 0.004 && billCgst <= 0.004 && billSgst <= 0.004;
-    const finalCgst = isGst && !isIgst ? (billCgst > 0 ? billCgst : round2(itemTaxSum / 2)) : 0;
-    const finalSgst = isGst && !isIgst ? (billSgst > 0 ? billSgst : round2(itemTaxSum - finalCgst)) : 0;
-    const finalIgst = isGst && isIgst ? billIgst : 0;
-    const chAdjs = showPrices ? extractPdfAdjustments(ex) : [];
-    const chAdjNet = round2(chAdjs.reduce((a, r) => a + (r.type === "add" ? r.amount : -r.amount), 0));
+    const chAdjs = showPrices ? extractPdfAdjustments(ex, isGst, isIgst) : [];
+    const chTaxAdjs = chAdjs.filter((a) => a.applyGst);
+    const chPostAdjs = chAdjs.filter((a) => !a.applyGst);
+    const chTaxAdjNet = round2(chTaxAdjs.reduce((a, r) => a + r.sign * r.amount, 0));
+    const chTaxAdjCgst = round2(chTaxAdjs.reduce((a, r) => a + r.cgst, 0));
+    const chTaxAdjSgst = round2(chTaxAdjs.reduce((a, r) => a + r.sgst, 0));
+    const chTaxAdjIgst = round2(chTaxAdjs.reduce((a, r) => a + r.igst, 0));
+    const chPostAdjNet = round2(chPostAdjs.reduce((a, r) => a + r.sign * r.amount, 0));
+    const chTotalTaxable = isGst ? round2(sumTaxable + chTaxAdjNet) : sumTaxable;
+    const finalCgst = isGst && !isIgst ? (billCgst > 0 ? billCgst : round2(round2(itemTaxSum / 2) + chTaxAdjCgst)) : 0;
+    const finalSgst = isGst && !isIgst ? (billSgst > 0 ? billSgst : round2(round2(itemTaxSum - round2(itemTaxSum / 2)) + chTaxAdjSgst)) : 0;
+    const finalIgst = isGst && isIgst ? (billIgst > 0 ? billIgst : round2(chTaxAdjIgst)) : 0;
     const declaredValue = showPrices
       ? (toNum(safeBill.GrandTotal) > 0
         ? round2(safeBill.GrandTotal)
-        : (isGst ? round2(Math.max(0, sumTaxable + finalCgst + finalSgst + finalIgst + chAdjNet)) : Math.max(0, round2(sumTaxable - extraBillDisc + chAdjNet))))
+        : (isGst ? round2(Math.max(0, chTotalTaxable + finalCgst + finalSgst + finalIgst + chPostAdjNet)) : Math.max(0, round2(sumTaxable - extraBillDisc + chPostAdjNet))))
       : 0;
 
     const fmtDisc = (it) => {
@@ -2630,7 +2784,15 @@
         // Summary strip with Total Qty + Value breakup (NO bank/UPI QR)
         const valRows = [];
         if (isGst) {
-          valRows.push(["Taxable Value", fmtRs(sumTaxable)]);
+          if (chTaxAdjs.length > 0) {
+            valRows.push(["Items Taxable", fmtRs(sumTaxable)]);
+            chTaxAdjs.forEach((adj) => {
+              const isAdd = adj.type === "add";
+              const hsnTag = adj.hsn ? ` [${adj.hsn}]` : "";
+              valRows.push([`${adj.remark}${hsnTag} (${isAdd ? "Add" : "Less"} ${adj.gstPct}%)`, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`]);
+            });
+          }
+          valRows.push(["Taxable Value", fmtRs(chTotalTaxable)]);
           if (isIgst) {
             valRows.push(["IGST", fmtRs(finalIgst)]);
           } else {
@@ -2641,7 +2803,7 @@
           valRows.push(["Sub Total", fmtRs(sumTaxable)]);
           valRows.push(["Discount", `- ${fmtRs(extraBillDisc)}`]);
         }
-        chAdjs.forEach((adj) => {
+        chPostAdjs.forEach((adj) => {
           const isAdd = adj.type === "add";
           valRows.push([`${adj.remark} (${isAdd ? "Add" : "Less"})`, `${isAdd ? "+" : "-"} ${fmtRs(adj.amount)}`]);
         });
@@ -3071,6 +3233,98 @@
     doc.save(`CA_GST_Summary_${sanitizeFilename(bizName, "Shop")}_${sanitizeFilename(fromDate || "from", "from")}_to_${sanitizeFilename(toDate || "to", "to")}.pdf`);
   }
 
+  /* =========================================================
+     DAMAGE / WASTAGE / EXPIRY LOSS REPORT PDF (A4)
+     ========================================================= */
+  async function downloadStockLossPDF(movements = [], periodLabel = "All Time", settings = {}, mode = "GST", platformConfig = null) {
+    const safeSettings = settings && typeof settings === "object" ? settings : {};
+    const cfg = getStoredPlatformConfig(platformConfig);
+    const showBrand = String(cfg.ShowBrandingOnPDF || "Yes").trim().toLowerCase() === "yes";
+    const rows = Array.isArray(movements) ? movements : [];
+    const doc = createPdfDoc();
+    const bizName = pdfText(safeSettings.BusinessName, "Business Name");
+    const [logoInfo, websiteQrDataUrl] = await Promise.all([
+      measureLogo(safeSettings.LogoDataURL),
+      showBrand && cfg.WebsiteURL ? generateQrDataUrl(cfg.WebsiteURL) : Promise.resolve("")
+    ]);
+
+    let y = drawCorporateHeader(doc, safeSettings, logoInfo, M_TOP);
+    doc.setDrawColor(...C.border);
+    doc.setFillColor(254, 242, 242);
+    doc.rect(M_L, y, W, 9.5, "FD");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11);
+    doc.setTextColor(153, 27, 27);
+    doc.text("DAMAGE & WASTAGE LOSS REPORT", M_L + W / 2, y + 6.2, { align: "center" });
+    doc.setFontSize(7.4);
+    doc.setTextColor(...C.slate);
+    doc.text(pdfText(periodLabel, "All Time"), PAGE_W - M_R - 3, y + 6.2, { align: "right" });
+    doc.text(mode === "GST" ? "GST Workspace" : "Non-GST Workspace", M_L + 3, y + 6.2);
+    y += 12;
+
+    const LOSS_LABELS = {
+      DAMAGE: "Damage / Breakage",
+      WASTAGE: "Wastage / Cutting",
+      EXPIRED: "Expired / Spoiled",
+      THEFT_LOSS: "Missing / Shortage",
+      SAMPLE_FREE: "Free Sample / Use"
+    };
+    let totalQty = 0;
+    let totalLoss = 0;
+    const bodyRows = rows.map((m) => {
+      const qty = Math.abs(toNum(m.QtyChange ?? m.Qty ?? 0));
+      const unitCost = Math.max(0, round2(toNum(m.UnitCost ?? 0)));
+      const lossVal = Math.max(0, round2(toNum(m.LossAmount ?? (qty * unitCost))));
+      totalQty = round2(totalQty + qty);
+      totalLoss = round2(totalLoss + lossVal);
+      const tKey = String(m.MovementType || m.LossType || "DAMAGE").toUpperCase();
+      return [
+        fmtDateDisplay(m.MovementDate),
+        pdfText(m.ItemName, "-"),
+        LOSS_LABELS[tKey] || tKey,
+        fmtQtyNum(qty),
+        pdfText(m.Unit, "NOS"),
+        fmtRs(unitCost),
+        fmtRs(lossVal),
+        pdfText(m.Note, "-")
+      ];
+    });
+
+    doc.autoTable({
+      startY: y,
+      margin: { left: M_L, right: M_R, bottom: FOOTER_RESERVE + 6 },
+      tableWidth: W,
+      head: [["Date", "Item", "Loss Type", "Qty", "Unit", "Unit Cost", "Loss Value", "Remark"]],
+      body: bodyRows.length ? bodyRows : [["-", "No loss entries for selected period.", "-", "-", "-", "-", fmtRs(0), "-"]],
+      foot: [["Total", `${rows.length} Entries`, "-", fmtQtyNum(totalQty), "-", "-", fmtRs(totalLoss), ""]],
+      theme: "grid",
+      styles: { font: "helvetica", fontSize: 7.4, cellPadding: 2.0, textColor: C.navy, lineColor: C.borderSoft, lineWidth: 0.2 },
+      headStyles: { fillColor: [254, 226, 226], textColor: [153, 27, 27], fontStyle: "bold", halign: "center", lineColor: C.border, lineWidth: 0.25 },
+      footStyles: { fillColor: C.tintSoft, textColor: C.navy, fontStyle: "bold", lineColor: C.border, lineWidth: 0.25 },
+      columnStyles: {
+        0: { cellWidth: 20, halign: "center" },
+        1: { cellWidth: 38 },
+        2: { cellWidth: 28 },
+        3: { cellWidth: 14, halign: "right" },
+        4: { cellWidth: 14, halign: "center" },
+        5: { cellWidth: 22, halign: "right" },
+        6: { cellWidth: 24, halign: "right", fontStyle: "bold" },
+        7: { cellWidth: 30 }
+      }
+    });
+
+    const fy = doc.lastAutoTable.finalY + 5;
+    if (fy + 10 < PAGE_H - FOOTER_RESERVE) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.2);
+      doc.setTextColor(...C.slate);
+      doc.text("Note: Loss value is tracked separately for visibility (already included in Purchase cost, not double-counted in Expenses).", M_L, fy);
+    }
+
+    drawAdminFooterBar(doc, cfg, websiteQrDataUrl, true);
+    doc.save(`Loss_Report_${sanitizeFilename(bizName, "Shop")}_${sanitizeFilename(periodLabel, "All")}.pdf`);
+  }
+
   global.BillingPDF = {
     downloadBillPDF,
     downloadNotePDF,
@@ -3082,6 +3336,7 @@
     downloadJournalVoucherPDF,
     downloadChallanPDF,
     downloadStockReportPDF,
+    downloadStockLossPDF,
     downloadCASummaryPDF,
     generateUpiQrDataUrl,
     buildUpiUri,

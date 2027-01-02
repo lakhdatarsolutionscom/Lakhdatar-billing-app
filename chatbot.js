@@ -356,6 +356,40 @@
         topic: "Billing / Ledger"
       },
       {
+        id: "shop_category",
+        title: "Apni dukaan ki category (Saree/Granite/Kirana) kaise set karein?",
+        keywords: [
+          "category", "shop category", "business category", "saree", "textile", "granite",
+          "marble", "tiles", "sqft", "sq ft", "kirana", "grocery", "expiry", "batch", "mrp",
+          "electronics", "mobile", "imei", "serial", "warranty", "hardware", "dukaan category", "design no"
+        ],
+        text: `1. Signup ke waqt 'Shop / Business Category' dropdown se apni category chunein (General, Saree/Textile, Granite/Marble/Tiles, Kirana/Grocery, Mobile/Electronics, Hardware).\n2. Baad me badalne ke liye Workspace -> Settings -> 'Business Profile' -> 'Shop / Business Category' select karein aur Save karein.\n3. 'Customize Category Features' se aap SQFT L×W Calculator, Design/Color/Cut, MRP/Batch/Expiry ya IMEI/Serial & Warranty individually ON/OFF kar sakte hain.`,
+        dos: [
+          "Granite/Tiles me Item card par 'L × W Calc' kholkar exact SQFT auto-calculate karein.",
+          "Kirana me Batch & Expiry date daalne se 30 din pehle 'Expiring Soon' alert milta hai."
+        ],
+        donts: [
+          "Faltu features ON mat rakhein — sirf apni dukaan ke liye zaroori options ON rakhein taaki billing fast rahe."
+        ],
+        topic: "Settings / Category"
+      },
+      {
+        id: "damage_wastage_loss",
+        title: "Damage / Wastage / Expired item ki entry kaise karein?",
+        keywords: [
+          "damage", "wastage", "expired", "expiry loss", "breakage", "toot", "kharab", "cutting loss",
+          "theft", "shortage", "missing", "sample", "stock loss", "loss entry", "nuksan", "nuksaan"
+        ],
+        text: `1. Bills -> 'Stock' tab kholein (Settings me Inventory/Stock Tracking ON hona chahiye).\n2. '+ Add Item' ke bagal me red 'Damage / Wastage' button (ya kisi bhi item card par 'Loss') dabayein.\n3. Loss Type chunein (Damage, Wastage, Expired, Shortage/Theft ya Free Sample), Qty aur Unit Cost dalein — Estimated Loss Value aur updated stock turant dikhega.\n4. 'Save Loss & Deduct Stock' dabate hi stock minus ho jayega aur 'Damage / Wastage Log' me entry save hogi (jahan se PDF bhi download kar sakte hain).`,
+        dos: [
+          "Galti se entry ban jaye toh 'Damage / Wastage Log' me 'Delete & Restore Stock' dabayein."
+        ],
+        donts: [
+          "Damage/Wastage ko Expenses me alag se mat daalein — yeh already Purchase cost me included hai (double count na ho)."
+        ],
+        topic: "Inventory / Loss"
+      },
+      {
         id: "expenses_jv",
         title: "Expenses (Kharcha) & Journal Voucher (JV)",
         keywords: [

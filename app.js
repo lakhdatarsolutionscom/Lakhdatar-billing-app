@@ -5,6 +5,13 @@
 (function () {
   "use strict";
 
+  function $(id) {
+    return document.getElementById(id);
+  }
+  function $$(sel, root) {
+    return Array.from((root || document).querySelectorAll(sel));
+  }
+
   const API_URL =
     "https://script.google.com/macros/s/AKfycbxia696Sx02aLRveOqcSHHCCIxDCPmS8tfpzaRDIqAtL7zNNBF950b2XQzuRRoAJIvJAg/exec";
 
@@ -37,6 +44,289 @@
     "LTR", "ML", "BOX", "PKT", "SET", "PAIR", "DZ", "BAG",
     "ROLL", "BTL", "SQFT", "SQM", "HRS", "JOB"
   ];
+
+  const SHOP_CATEGORIES = {
+    GENERAL: {
+      code: "GENERAL",
+      label: "General / Trading Shop",
+      defaultUnit: "NOS",
+      defaultGst: 5,
+      units: ["NOS", "PCS", "KG", "BOX", "PKT", "MTR", "SET", "LTR"],
+      challanPkgLabel: "Packages / Boxes",
+      defaultLossType: "DAMAGE",
+      features: { sqftCalc: false, sareeMeta: false, batchExpiry: false, serialWarranty: false }
+    },
+    SAREE_TEXTILE: {
+      code: "SAREE_TEXTILE",
+      label: "Saree / Textile & Garments",
+      defaultUnit: "PCS",
+      defaultGst: 5,
+      units: ["PCS", "MTR", "SET", "PAIR", "BOX", "BAG", "ROLL", "NOS"],
+      challanPkgLabel: "Bales / Parcels",
+      defaultLossType: "DAMAGE",
+      features: { sqftCalc: false, sareeMeta: true, batchExpiry: false, serialWarranty: false }
+    },
+    GRANITE_TILES: {
+      code: "GRANITE_TILES",
+      label: "Granite / Marble / Tiles",
+      defaultUnit: "SQFT",
+      defaultGst: 18,
+      units: ["SQFT", "BOX", "PCS", "SQM", "NOS", "SET", "TON"],
+      challanPkgLabel: "Slabs / Boxes / Crates",
+      defaultLossType: "WASTAGE",
+      features: { sqftCalc: true, sareeMeta: false, batchExpiry: false, serialWarranty: false }
+    },
+    KIRANA_GROCERY: {
+      code: "KIRANA_GROCERY",
+      label: "Kirana / Grocery / FMCG",
+      defaultUnit: "KG",
+      defaultGst: 5,
+      units: ["KG", "GM", "PKT", "LTR", "ML", "BOX", "BAG", "PCS", "BTL", "DZ"],
+      challanPkgLabel: "Bags / Cartons",
+      defaultLossType: "EXPIRED",
+      features: { sqftCalc: false, sareeMeta: false, batchExpiry: true, serialWarranty: false }
+    },
+    ELECTRONICS_MOBILE: {
+      code: "ELECTRONICS_MOBILE",
+      label: "Mobile / Electronics",
+      defaultUnit: "NOS",
+      defaultGst: 18,
+      units: ["NOS", "PCS", "SET", "BOX"],
+      challanPkgLabel: "Boxes / Units",
+      defaultLossType: "DAMAGE",
+      features: { sqftCalc: false, sareeMeta: false, batchExpiry: false, serialWarranty: true }
+    },
+    HARDWARE_ELECTRICAL: {
+      code: "HARDWARE_ELECTRICAL",
+      label: "Hardware / Sanitary / Electrical",
+      defaultUnit: "NOS",
+      defaultGst: 18,
+      units: ["NOS", "MTR", "KG", "BOX", "ROLL", "PCS", "SET", "SQFT"],
+      challanPkgLabel: "Bundles / Boxes",
+      defaultLossType: "DAMAGE",
+      features: { sqftCalc: false, sareeMeta: false, batchExpiry: false, serialWarranty: false }
+    }
+  };
+
+  const LOSS_TYPES = [
+    { code: "DAMAGE", label: "Damage / Breakage", short: "Damage" },
+    { code: "WASTAGE", label: "Wastage / Cutting Loss", short: "Wastage" },
+    { code: "EXPIRED", label: "Expired / Spoiled", short: "Expired" },
+    { code: "THEFT_LOSS", label: "Missing / Theft / Shortage", short: "Shortage" },
+    { code: "SAMPLE_FREE", label: "Free Sample / Self Use", short: "Sample" }
+  ];
+
+  function getActiveCategoryProfile(settingsOverride) {
+    let s = {};
+    if (settingsOverride && typeof settingsOverride === "object") {
+      s = settingsOverride;
+    } else {
+      try {
+        s = (typeof ws !== "undefined" && ws && ws.settings) || {};
+      } catch (_e) {
+        s = {};
+      }
+    }
+    let u = {};
+    try {
+      u = typeof getAuthUser === "function" ? getAuthUser() || {} : {};
+    } catch (_e) {
+      u = {};
+    }
+    const rawCode = String(s.BusinessCategory || u.businessCategory || "GENERAL").trim().toUpperCase();
+    const base = SHOP_CATEGORIES[rawCode] || SHOP_CATEGORIES.GENERAL;
+    let overrides = {};
+    const rawCfg = s.CategoryConfigJSON;
+    if (typeof rawCfg === "string" && rawCfg.trim()) {
+      try {
+        const p = JSON.parse(rawCfg);
+        if (p && typeof p === "object") overrides = p;
+      } catch (_e) {}
+    } else if (rawCfg && typeof rawCfg === "object") {
+      overrides = rawCfg;
+    }
+    const ovFeat = overrides.features && typeof overrides.features === "object" ? overrides.features : overrides;
+    return {
+      ...base,
+      features: {
+        sqftCalc: ovFeat.sqftCalc !== undefined ? Boolean(ovFeat.sqftCalc) : base.features.sqftCalc,
+        sareeMeta: ovFeat.sareeMeta !== undefined ? Boolean(ovFeat.sareeMeta) : base.features.sareeMeta,
+        batchExpiry: ovFeat.batchExpiry !== undefined ? Boolean(ovFeat.batchExpiry) : base.features.batchExpiry,
+        serialWarranty: ovFeat.serialWarranty !== undefined ? Boolean(ovFeat.serialWarranty) : base.features.serialWarranty
+      }
+    };
+  }
+
+  function getOrderedUnitPresets(profile) {
+    const p = profile || getActiveCategoryProfile();
+    const preferred = Array.isArray(p.units) ? p.units : [];
+    const rest = UNIT_PRESETS.filter((u) => !preferred.includes(u));
+    return [...preferred, ...rest];
+  }
+
+  function parseItemMeta(raw) {
+    if (!raw) return {};
+    if (typeof raw === "object") return { ...raw };
+    if (typeof raw === "string" && raw.trim()) {
+      try {
+        const p = JSON.parse(raw);
+        return p && typeof p === "object" ? p : {};
+      } catch (_e) { return {}; }
+    }
+    return {};
+  }
+
+  function getExpiryStatus(expiryDateStr) {
+    const iso = parseDateISO(expiryDateStr);
+    if (!iso) return null;
+    const [y, m, d] = iso.split("-").map(Number);
+    const exp = new Date(y, m - 1, d);
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const diffDays = Math.round((exp.getTime() - today.getTime()) / 86400000);
+    if (diffDays < 0) return { state: "expired", days: diffDays, iso };
+    if (diffDays <= 30) return { state: "soon", days: diffDays, iso };
+    return { state: "ok", days: diffDays, iso };
+  }
+
+  function isLossMovement(m) {
+    if (!m) return false;
+    const rt = String(m.RefType || "").toUpperCase();
+    const mt = String(m.MovementType || "").toUpperCase();
+    return rt === "LOSS" || LOSS_TYPES.some((lt) => lt.code === mt);
+  }
+
+  function getLossTypeMeta(code) {
+    const up = String(code || "DAMAGE").toUpperCase();
+    return LOSS_TYPES.find((x) => x.code === up) || LOSS_TYPES[0];
+  }
+
+  function getMonthLossSummary(monthISO) {
+    const target = monthISO || getTodayISO().slice(0, 7);
+    let count = 0;
+    let qty = 0;
+    let value = 0;
+    (ws.stockMovements || []).forEach((m) => {
+      if (!isLossMovement(m)) return;
+      if (target !== "all" && String(m.MovementDate || "").slice(0, 7) !== target) return;
+      count += 1;
+      const q = Math.abs(toNum(m.QtyChange));
+      qty = round2(qty + q);
+      const lossAmt = toNum(m.LossAmount) > 0 ? toNum(m.LossAmount) : round2(q * Math.max(0, toNum(m.UnitCost)));
+      value = round2(value + lossAmt);
+    });
+    return { count, qty, value };
+  }
+
+  function pickLineItemMetaPayload(it, profile) {
+    const p = profile || getActiveCategoryProfile();
+    const f = p.features || {};
+    const m = it && it.meta && typeof it.meta === "object" ? it.meta : {};
+    const out = {};
+    if (it && it.metaNote) out.metaNote = String(it.metaNote).trim();
+    if (f.sareeMeta) {
+      if (it.designNo || m.designNo) out.designNo = String(it.designNo ?? m.designNo).trim();
+      if (it.color || m.color) out.color = String(it.color ?? m.color).trim();
+      if (it.cut || m.cut) out.cut = String(it.cut ?? m.cut).trim();
+    }
+    if (f.sqftCalc) {
+      if (it.size || m.size) out.size = String(it.size ?? m.size).trim();
+      if (it.finish || m.finish) out.finish = String(it.finish ?? m.finish).trim();
+      if (it.lotNo || m.lotNo) out.lotNo = String(it.lotNo ?? m.lotNo).trim();
+    }
+    if (f.batchExpiry) {
+      const mrp = toNum(it.mrp ?? m.mrp ?? 0);
+      if (mrp > 0) out.mrp = round2(mrp);
+      if (it.batchNo || m.batchNo) out.batchNo = String(it.batchNo ?? m.batchNo).trim();
+      if (it.expiryDate || m.expiryDate) out.expiryDate = String(it.expiryDate ?? m.expiryDate).trim();
+    }
+    if (f.serialWarranty) {
+      if (it.brandModel || m.brandModel) out.brandModel = String(it.brandModel ?? m.brandModel).trim();
+      if (it.serialNo || m.serialNo) out.serialNo = String(it.serialNo ?? m.serialNo).trim();
+      const war = toNum(it.warrantyMonths ?? m.warrantyMonths ?? 0);
+      if (war > 0) out.warrantyMonths = Math.floor(war);
+    }
+    return out;
+  }
+
+  function renderCategoryItemStripsHtml(it, idx, fieldAttr, profile) {
+    const p = profile || getActiveCategoryProfile();
+    const f = p.features || {};
+    const m = it && it.meta && typeof it.meta === "object" ? it.meta : {};
+    const parts = [];
+    if (f.sqftCalc) {
+      const lVal = it.sqftL ?? "";
+      const wVal = it.sqftW ?? "";
+      const uVal = it.sqftUnit === "in" ? "in" : "ft";
+      const pcsVal = it.sqftPcs ?? "1";
+      parts.push(`
+        <details class="bi-sqft-acc" ${lVal || wVal ? "open" : ""}>
+          <summary>L &times; W Calc (Auto SQFT)${it.metaNote ? ` · ${esc(it.metaNote)}` : ""}</summary>
+          <div class="bi-sqft-grid">
+            <div class="bi-field"><label>Length</label><input type="number" step="any" min="0" inputmode="decimal" ${fieldAttr}="sqftL" data-idx="${idx}" value="${esc(lVal)}" placeholder="e.g. 8" /></div>
+            <div class="bi-field"><label>Width</label><input type="number" step="any" min="0" inputmode="decimal" ${fieldAttr}="sqftW" data-idx="${idx}" value="${esc(wVal)}" placeholder="e.g. 4" /></div>
+            <div class="bi-field"><label>Unit</label><select ${fieldAttr}="sqftUnit" data-idx="${idx}"><option value="ft" ${uVal === "ft" ? "selected" : ""}>Feet (ft)</option><option value="in" ${uVal === "in" ? "selected" : ""}>Inches (in)</option></select></div>
+            <div class="bi-field"><label>Pcs / Slabs</label><input type="number" step="any" min="1" inputmode="decimal" ${fieldAttr}="sqftPcs" data-idx="${idx}" value="${esc(pcsVal)}" placeholder="1" /></div>
+          </div>
+          <div class="bi-sqft-note" data-sqft-note="${idx}">${esc(it.metaNote || "Enter Length & Width to auto-fill Qty in SQFT")}</div>
+        </details>
+      `);
+    }
+    if (f.sareeMeta) {
+      parts.push(`
+        <div class="bi-meta-strip">
+          <div class="bi-field"><label>Design No.</label><input type="text" ${fieldAttr}="designNo" data-idx="${idx}" value="${esc(it.designNo ?? m.designNo ?? "")}" placeholder="e.g. D-104" /></div>
+          <div class="bi-field"><label>Color / Cut</label><input type="text" ${fieldAttr}="color" data-idx="${idx}" value="${esc(it.color ?? m.color ?? "")}" placeholder="e.g. Red · 6.3m" /></div>
+        </div>
+      `);
+    }
+    if (f.batchExpiry) {
+      parts.push(`
+        <div class="bi-meta-strip">
+          <div class="bi-field"><label>MRP (₹)</label><input type="number" step="any" min="0" inputmode="decimal" ${fieldAttr}="mrp" data-idx="${idx}" value="${esc(it.mrp ?? m.mrp ?? "")}" placeholder="0.00" /></div>
+          <div class="bi-field"><label>Batch / Exp</label><input type="text" ${fieldAttr}="batchNo" data-idx="${idx}" value="${esc(it.batchNo ?? m.batchNo ?? "")}" placeholder="Batch / DD-MM-YY" /></div>
+        </div>
+      `);
+    }
+    if (f.serialWarranty) {
+      parts.push(`
+        <div class="bi-meta-strip">
+          <div class="bi-field"><label>IMEI / Serial No.</label><input type="text" ${fieldAttr}="serialNo" data-idx="${idx}" value="${esc(it.serialNo ?? m.serialNo ?? "")}" placeholder="Optional" /></div>
+          <div class="bi-field"><label>Warranty (Mo.)</label><input type="number" step="1" min="0" inputmode="numeric" ${fieldAttr}="warrantyMonths" data-idx="${idx}" value="${esc(it.warrantyMonths ?? m.warrantyMonths ?? "")}" placeholder="e.g. 12" /></div>
+        </div>
+      `);
+    }
+    return parts.join("");
+  }
+
+  function handleSqftCalcField(item, field, value, cardEl, idx) {
+    if (!["sqftL", "sqftW", "sqftUnit", "sqftPcs"].includes(field)) return false;
+    item[field] = value;
+    const L = Math.max(0, toNum(item.sqftL));
+    const W = Math.max(0, toNum(item.sqftW));
+    const pcs = Math.max(1, toNum(item.sqftPcs || 1));
+    const u = item.sqftUnit === "in" ? "in" : "ft";
+    if (L > 0 && W > 0) {
+      const sqft = u === "in" ? round2(((L * W) / 144) * pcs) : round2(L * W * pcs);
+      item.qty = String(sqft);
+      item.unit = "SQFT";
+      item.unitMode = "";
+      item.customUnit = "";
+      item.metaNote = `(${L}×${W} ${u} × ${pcs} pcs)`;
+      if (cardEl) {
+        const qInp = cardEl.querySelector(`[data-idx="${idx}"][data-it-field="qty"], [data-idx="${idx}"][data-pb-field="qty"]`);
+        if (qInp) qInp.value = item.qty;
+        const uSel = cardEl.querySelector(`.item-unit[data-idx="${idx}"]`);
+        if (uSel) uSel.value = "SQFT";
+        const noteEl = cardEl.querySelector(`[data-sqft-note="${idx}"]`);
+        if (noteEl) noteEl.textContent = `${sqft} SQFT ${item.metaNote}`;
+      }
+    } else if (cardEl) {
+      const noteEl = cardEl.querySelector(`[data-sqft-note="${idx}"]`);
+      if (noteEl) noteEl.textContent = "Enter Length & Width to auto-fill Qty in SQFT";
+    }
+    return true;
+  }
 
   const GST_RATES = [0, 5, 12, 18, 28];
 
@@ -141,10 +431,18 @@
     return `${y}-${m}-${day}`;
   }
 
-  function createEmptyItem(mode) {
+  function createEmptyItem(mode, profileOverride) {
+    let profile;
+    try {
+      profile = profileOverride || getActiveCategoryProfile();
+    } catch (_e) {
+      profile = SHOP_CATEGORIES.GENERAL;
+    }
+    const defUnit = String((profile && profile.defaultUnit) || "NOS").toUpperCase();
+    const defGst = String(profile && profile.defaultGst !== undefined ? profile.defaultGst : 5);
     return mode === "GST"
-      ? { id: uid(), itemId: "", name: "", hsn: "", qty: "1", unit: "NOS", unitMode: "", customUnit: "", rate: "", discountValue: "", discountType: "%", gstRate: "5" }
-      : { id: uid(), itemId: "", name: "", qty: "1", unit: "NOS", unitMode: "", customUnit: "", rate: "", discountValue: "", discountType: "%" };
+      ? { id: uid(), itemId: "", name: "", hsn: "", qty: "1", unit: defUnit, unitMode: "", customUnit: "", rate: "", discountValue: "", discountType: "%", gstRate: defGst, metaNote: "", meta: {}, sqftL: "", sqftW: "", sqftUnit: "ft", sqftPcs: "1", designNo: "", color: "", mrp: "", batchNo: "", serialNo: "", warrantyMonths: "" }
+      : { id: uid(), itemId: "", name: "", qty: "1", unit: defUnit, unitMode: "", customUnit: "", rate: "", discountValue: "", discountType: "%", metaNote: "", meta: {}, sqftL: "", sqftW: "", sqftUnit: "ft", sqftPcs: "1", designNo: "", color: "", mrp: "", batchNo: "", serialNo: "", warrantyMonths: "" };
   }
 
   function resolveItemUnit(it) {
@@ -161,11 +459,12 @@
 
   function renderItemUnitHtml(it, idx, fieldAttr) {
     const u = resolveItemUnit(it);
+    const ordered = getOrderedUnitPresets();
     return `
       <div class="bi-field">
         <label>Unit</label>
         <select class="item-unit" ${fieldAttr}="unitSelect" data-idx="${idx}" aria-label="Unit">
-          ${UNIT_PRESETS.map((opt) => `<option value="${opt}" ${u.selectVal === opt ? "selected" : ""}>${opt}</option>`).join("")}
+          ${ordered.map((opt) => `<option value="${opt}" ${u.selectVal === opt ? "selected" : ""}>${opt}</option>`).join("")}
           <option value="OTHER" ${u.selectVal === "OTHER" ? "selected" : ""}>Other (Custom)</option>
         </select>
         <input type="text" class="item-unit-custom ${u.isCustom ? "" : "hidden"}" ${fieldAttr}="unitCustom" data-idx="${idx}" placeholder="Enter custom unit" value="${esc(u.customVal)}" maxlength="16" style="text-transform:uppercase;margin-top:4px;" aria-label="Custom unit" />
@@ -238,7 +537,23 @@
     };
   }
 
-  /* ---- SHARED BILL / PURCHASE ADJUSTMENT HELPERS (+ Add / - Less) ---- */
+  /* ---- SHARED BILL / PURCHASE ADJUSTMENT HELPERS (+ Add / - Less, Optional GST) ---- */
+  const ADJ_GST_RATES = ["0", "5", "12", "18", "28"];
+
+  function getDefaultAdjGstRate(items, isGst) {
+    if (!isGst) return "none";
+    if (!Array.isArray(items) || items.length === 0) return "5";
+    let maxRate = -1;
+    items.forEach((it) => {
+      if (!it) return;
+      const r = toNum(it.gstRate);
+      if (Number.isFinite(r) && r > maxRate) maxRate = r;
+    });
+    if (maxRate < 0) return "5";
+    const match = ADJ_GST_RATES.find((opt) => Number(opt) === maxRate);
+    return match !== undefined ? match : "5";
+  }
+
   function parseAdjustments(rawOrExtraJson) {
     let obj = {};
     if (typeof rawOrExtraJson === "string" && rawOrExtraJson.trim()) {
@@ -254,40 +569,185 @@
     const arr = Array.isArray(obj.adjustments) ? obj.adjustments : [];
     return arr
       .filter((a) => a && typeof a === "object")
-      .map((a) => ({
-        id: uid(),
-        remark: String(a.remark || a.label || "").trim(),
-        type: String(a.type || "add").toLowerCase() === "less" ? "less" : "add",
-        amount: a.amount !== undefined && a.amount !== null && a.amount !== "" ? String(Math.max(0, toNum(a.amount))) : ""
-      }));
+      .map((a) => {
+        // Backward compatibility: legacy rows without applyGst / taxMode default to No GST (post-tax)
+        const hasTaxFlag = a.applyGst !== undefined || a.taxMode !== undefined;
+        const applyGst = hasTaxFlag
+          ? Boolean(
+              a.applyGst === true ||
+              String(a.applyGst).toLowerCase() === "true" ||
+              String(a.taxMode || "").toLowerCase() === "taxable"
+            )
+          : false;
+        const rawPct = a.gstPct ?? a.gstRate;
+        const gstRate = applyGst && rawPct !== undefined && rawPct !== null && rawPct !== ""
+          ? String(Math.max(0, toNum(rawPct)))
+          : applyGst
+          ? "5"
+          : "none";
+        return {
+          id: uid(),
+          remark: String(a.remark || a.label || "").trim(),
+          type: String(a.type || "add").toLowerCase() === "less" ? "less" : "add",
+          amount: a.amount !== undefined && a.amount !== null && a.amount !== "" ? String(Math.max(0, toNum(a.amount))) : "",
+          applyGst,
+          gstRate,
+          hsn: String(a.hsn || a.sac || "").trim()
+        };
+      });
   }
 
-  function getValidAdjustments(list) {
-    if (!Array.isArray(list)) return [];
-    return list
-      .map((r) => {
-        const type = String(r && r.type || "add").toLowerCase() === "less" ? "less" : "add";
-        const amount = Math.max(0, round2(toNum(r && r.amount)));
-        const remark = String(r && r.remark || "").trim() || (type === "add" ? "Extra Charge" : "Adjustment Less");
-        return { remark, type, amount };
-      })
-      .filter((r) => r.amount > 0.004);
+  function computeAdjustmentsBreakdown(list, isGst, isIgst) {
+    if (!Array.isArray(list)) {
+      return {
+        rowCalcs: [],
+        validAdjustments: [],
+        adjTaxableTotal: 0,
+        adjCgstTotal: 0,
+        adjSgstTotal: 0,
+        adjIgstTotal: 0,
+        adjPostTaxTotal: 0,
+        adjustmentNet: 0,
+        hasTaxableAdj: false,
+        hasPostTaxAdj: false
+      };
+    }
+    let adjTaxableTotal = 0;
+    let adjCgstTotal = 0;
+    let adjSgstTotal = 0;
+    let adjIgstTotal = 0;
+    let adjPostTaxTotal = 0;
+    let hasTaxableAdj = false;
+    let hasPostTaxAdj = false;
+    const validAdjustments = [];
+
+    const rowCalcs = list.map((r) => {
+      const type = String((r && r.type) || "add").toLowerCase() === "less" ? "less" : "add";
+      const sign = type === "less" ? -1 : 1;
+      const amount = Math.max(0, round2(toNum(r && r.amount)));
+      const remark = String((r && r.remark) || "").trim() || (type === "add" ? "Extra Charge" : "Adjustment Less");
+      const rawRate = r && r.gstRate !== undefined ? String(r.gstRate) : (r && r.applyGst ? String(r.gstPct ?? "5") : "none");
+      const applyGst = Boolean(isGst && rawRate !== "none" && rawRate !== "");
+      const gstPct = applyGst ? Math.max(0, toNum(rawRate)) : 0;
+      const hsn = applyGst ? String((r && (r.hsn || r.sac)) || "").trim().toUpperCase() : "";
+
+      let cgst = 0;
+      let sgst = 0;
+      let igst = 0;
+      if (amount > 0.004) {
+        if (applyGst) {
+          hasTaxableAdj = true;
+          const taxTotal = round2((Math.abs(amount) * gstPct) / 100);
+          if (isIgst) {
+            igst = sign * taxTotal;
+            adjIgstTotal = round2(adjIgstTotal + igst);
+          } else {
+            const half = round2(taxTotal / 2);
+            cgst = sign * half;
+            sgst = sign * round2(taxTotal - half);
+            adjCgstTotal = round2(adjCgstTotal + cgst);
+            adjSgstTotal = round2(adjSgstTotal + sgst);
+          }
+          adjTaxableTotal = round2(adjTaxableTotal + sign * amount);
+          validAdjustments.push({
+            remark,
+            type,
+            amount,
+            applyGst: true,
+            gstPct,
+            hsn,
+            cgst: cleanZero(cgst),
+            sgst: cleanZero(sgst),
+            igst: cleanZero(igst)
+          });
+        } else {
+          hasPostTaxAdj = true;
+          adjPostTaxTotal = round2(adjPostTaxTotal + sign * amount);
+          if (isGst) {
+            validAdjustments.push({
+              remark,
+              type,
+              amount,
+              applyGst: false,
+              gstPct: 0,
+              hsn: "",
+              cgst: 0,
+              sgst: 0,
+              igst: 0
+            });
+          } else {
+            validAdjustments.push({ remark, type, amount });
+          }
+        }
+      }
+      return {
+        type,
+        sign,
+        amount,
+        remark,
+        applyGst,
+        gstRate: applyGst ? String(gstPct) : "none",
+        gstPct,
+        hsn,
+        cgst: cleanZero(cgst),
+        sgst: cleanZero(sgst),
+        igst: cleanZero(igst)
+      };
+    });
+
+    const adjustmentNet = round2(adjTaxableTotal + adjPostTaxTotal);
+    return {
+      rowCalcs,
+      validAdjustments,
+      adjTaxableTotal,
+      adjCgstTotal,
+      adjSgstTotal,
+      adjIgstTotal,
+      adjPostTaxTotal,
+      adjustmentNet,
+      hasTaxableAdj,
+      hasPostTaxAdj
+    };
+  }
+
+  function getValidAdjustments(list, isGst = false, isIgst = false) {
+    return computeAdjustmentsBreakdown(list, isGst, isIgst).validAdjustments;
   }
 
   function computeAdjustmentNet(list) {
-    return round2(
-      getValidAdjustments(list).reduce((acc, r) => acc + (r.type === "add" ? r.amount : -r.amount), 0)
-    );
+    return computeAdjustmentsBreakdown(list, false, false).adjustmentNet;
+  }
+
+  function formatAdjTaxPillText(rc, isIgst) {
+    if (!rc || !rc.applyGst) return "";
+    const signStr = rc.sign < 0 ? "-" : "+";
+    if (isIgst) {
+      return `IGST: ${signStr}${fmtINR(Math.abs(rc.igst || 0))}`;
+    }
+    const cStr = `${rc.sign < 0 ? "-" : ""}${fmtINR(Math.abs(rc.cgst || 0))}`;
+    const sStr = `${rc.sign < 0 ? "-" : ""}${fmtINR(Math.abs(rc.sgst || 0))}`;
+    return `CGST ${cStr} + SGST ${sStr}`;
   }
 
   function renderAdjPillHtml(extraJson) {
-    const net = computeAdjustmentNet(parseAdjustments(extraJson));
+    const parsed = parseAdjustments(extraJson);
+    const hasTax = parsed.some((a) => a.applyGst);
+    const net = computeAdjustmentNet(parsed);
     if (Math.abs(net) < 0.005) return "";
-    return `<span class="adj-mini-badge ${net < 0 ? "less" : "add"}">Adj: ${net >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(net)))}</span>`;
+    return `<span class="adj-mini-badge ${net < 0 ? "less" : "add"}">Adj${hasTax ? " +GST" : ""}: ${net >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(net)))}</span>`;
   }
 
-  function renderAdjustmentsEditorHtml(list, prefix, isGst, adjTooHigh) {
+  function renderAdjustmentsEditorHtml(list, prefix, isGst, adjTooHigh, adjCalc = null, isIgst = false, adjWarnMsg = "") {
     const rows = Array.isArray(list) ? list : [];
+    const rowCalcs = (adjCalc && Array.isArray(adjCalc.rowCalcs)) ? adjCalc.rowCalcs : [];
+    const gstOpts = [
+      { v: "none", l: "No GST" },
+      { v: "0", l: "0%" },
+      { v: "5", l: "5%" },
+      { v: "12", l: "12%" },
+      { v: "18", l: "18%" },
+      { v: "28", l: "28%" }
+    ];
     return `
       <div class="adj-section" id="${prefix}-adj-section">
         <div class="adj-head">
@@ -295,31 +755,81 @@
           <button type="button" class="btn btn-secondary btn-xs" id="${prefix}-add-adj">+ Add / Less Amount</button>
         </div>
         <div class="adj-rows-stack" id="${prefix}-adj-rows">
-          ${rows.map((r, idx) => `
-            <div class="adj-row" data-${prefix}-adj-idx="${idx}">
-              <input type="text" class="input" data-${prefix}-adj-f="remark" data-idx="${idx}" placeholder="e.g. Bhada, Packing, Special Less" value="${esc(r.remark || "")}" style="height:36px;font-size:13.5px;" />
-              <div class="adj-row-bot">
-                <select class="select" data-${prefix}-adj-f="type" data-idx="${idx}" aria-label="Adjustment type">
-                  <option value="add" ${r.type !== "less" ? "selected" : ""}>+ Add</option>
-                  <option value="less" ${r.type === "less" ? "selected" : ""}>- Less</option>
-                </select>
-                <input type="number" step="0.01" min="0" inputmode="decimal" class="input" data-${prefix}-adj-f="amount" data-idx="${idx}" placeholder="0.00" value="${esc(r.amount ?? "")}" />
-                <button type="button" class="btn btn-danger-soft adj-rm-btn" data-${prefix}-adj-rm="${idx}" aria-label="Remove adjustment">&times;</button>
+          ${rows.map((r, idx) => {
+            const curGst = isGst ? (r.gstRate !== undefined ? String(r.gstRate) : (r.applyGst ? String(r.gstPct ?? "5") : "none")) : "none";
+            const showTaxMeta = Boolean(isGst && curGst !== "none" && curGst !== "");
+            const rc = rowCalcs[idx] || { applyGst: showTaxMeta, sign: r.type === "less" ? -1 : 1, cgst: 0, sgst: 0, igst: 0 };
+            return `
+              <div class="adj-row" data-${prefix}-adj-idx="${idx}">
+                <div class="adj-top">
+                  <input type="text" class="input" data-${prefix}-adj-f="remark" data-idx="${idx}" placeholder="e.g. Bhada, Packing, Special Less" value="${esc(r.remark || "")}" />
+                  <button type="button" class="btn btn-danger-soft adj-rm-btn" data-${prefix}-adj-rm="${idx}" aria-label="Remove adjustment">&times;</button>
+                </div>
+                ${isGst ? `
+                  <div class="adj-grid-gst">
+                    <div class="adj-cell">
+                      <label>Type</label>
+                      <select class="select" data-${prefix}-adj-f="type" data-idx="${idx}" aria-label="Adjustment type">
+                        <option value="add" ${r.type !== "less" ? "selected" : ""}>+ Add</option>
+                        <option value="less" ${r.type === "less" ? "selected" : ""}>- Less</option>
+                      </select>
+                    </div>
+                    <div class="adj-cell">
+                      <label>Amount (₹)</label>
+                      <input type="number" step="0.01" min="0" inputmode="decimal" class="input" data-${prefix}-adj-f="amount" data-idx="${idx}" placeholder="0.00" value="${esc(r.amount ?? "")}" />
+                    </div>
+                    <div class="adj-cell">
+                      <label>GST %</label>
+                      <select class="select" data-${prefix}-adj-f="gstRate" data-idx="${idx}" aria-label="Adjustment GST percent">
+                        ${gstOpts.map((o) => `<option value="${o.v}" ${curGst === o.v ? "selected" : ""}>${o.l}</option>`).join("")}
+                      </select>
+                    </div>
+                  </div>
+                  ${showTaxMeta ? `
+                    <div class="adj-tax-meta">
+                      <input type="text" class="input" data-${prefix}-adj-f="hsn" data-idx="${idx}" placeholder="SAC/HSN (opt)" maxlength="12" value="${esc(r.hsn || "")}" aria-label="SAC or HSN code" />
+                      <span class="adj-tax-pill ${rc.sign < 0 ? "less" : ""}" data-${prefix}-adj-tax="${idx}">${esc(formatAdjTaxPillText(rc, isIgst))}</span>
+                    </div>
+                  ` : ""}
+                ` : `
+                  <div class="adj-grid-nongst">
+                    <div class="adj-cell">
+                      <label>Type</label>
+                      <select class="select" data-${prefix}-adj-f="type" data-idx="${idx}" aria-label="Adjustment type">
+                        <option value="add" ${r.type !== "less" ? "selected" : ""}>+ Add</option>
+                        <option value="less" ${r.type === "less" ? "selected" : ""}>- Less</option>
+                      </select>
+                    </div>
+                    <div class="adj-cell">
+                      <label>Amount (₹)</label>
+                      <input type="number" step="0.01" min="0" inputmode="decimal" class="input" data-${prefix}-adj-f="amount" data-idx="${idx}" placeholder="0.00" value="${esc(r.amount ?? "")}" />
+                    </div>
+                  </div>
+                `}
               </div>
-            </div>
-          `).join("")}
+            `;
+          }).join("")}
         </div>
-        <div class="adj-warn ${adjTooHigh ? "" : "hidden"}" id="${prefix}-adj-warn">Less amount bill total se zyada hai</div>
-        ${isGst ? `<div class="adj-hint">Post-tax adjustment. If GST applies on freight/packing, add it as a line item instead.</div>` : ""}
+        <div class="adj-warn ${adjTooHigh ? "" : "hidden"}" id="${prefix}-adj-warn">${esc(adjWarnMsg || "Less amount bill total se zyada hai")}</div>
+        ${isGst ? `<div class="adj-hint">Select GST % for taxable Bhada/Packing/Pre-tax Less. Select 'No GST' for post-tax adjustments.</div>` : ""}
       </div>
     `;
   }
 
-  function bindAdjustmentsEditor(container, list, prefix, onStructChange, onValueChange) {
+  function bindAdjustmentsEditor(container, list, prefix, onStructChange, onValueChange, getItemsFn = null, isGstFlag = false) {
     const addBtn = container.querySelector(`#${prefix}-add-adj`);
     if (addBtn) {
       addBtn.addEventListener("click", () => {
-        list.push({ id: uid(), remark: "", type: "add", amount: "" });
+        const defaultRate = getDefaultAdjGstRate(typeof getItemsFn === "function" ? getItemsFn() : [], Boolean(isGstFlag));
+        list.push({
+          id: uid(),
+          remark: "",
+          type: "add",
+          amount: "",
+          applyGst: Boolean(isGstFlag && defaultRate !== "none"),
+          gstRate: defaultRate,
+          hsn: ""
+        });
         onStructChange();
       });
     }
@@ -337,6 +847,11 @@
         const field = el.getAttribute(`data-${prefix}-adj-f`);
         if (!list[idx]) return;
         list[idx][field] = e.target.value;
+        if (field === "gstRate") {
+          list[idx].applyGst = Boolean(isGstFlag && e.target.value !== "none" && e.target.value !== "");
+          onStructChange();
+          return;
+        }
         onValueChange();
       });
     });
@@ -459,6 +974,9 @@
     stockMovements: [],
     stockSearch: "",
     stockFilter: "all",
+    stockSubTab: "items", // "items" | "loss"
+    lossMonthFilter: "",
+    lossTypeFilter: "all",
     expenseSearch: "",
     expenseCategoryFilter: "all",
     expenseMonthFilter: "",
@@ -482,11 +1000,14 @@
     billsViewTab: "invoices", // "invoices" | "notes"
     noteFilter: "all", // "all" | "Credit" | "Debit"
     noteSearch: "",
-    draft: createEmptyDraft("GST"),
+    draft: null,
+    purchaseDraft: null,
     noteDraft: null
   };
 
-  const $ = (id) => document.getElementById(id);
+  // Initialize drafts strictly after `ws` finishes initializing (prevents TDZ)
+  ws.draft = createEmptyDraft("GST");
+  ws.purchaseDraft = createEmptyPurchaseDraft("GST");
 
   /* ---------------------------------------------------------
      UTILITIES
@@ -1083,6 +1604,9 @@
     ws.purchaseNoteFilter = "all";
     ws.stockSearch = "";
     ws.stockFilter = "all";
+    ws.stockSubTab = "items";
+    ws.lossMonthFilter = "";
+    ws.lossTypeFilter = "all";
     ws.expenseSearch = "";
     ws.expenseCategoryFilter = "all";
     ws.expenseMonthFilter = "";
@@ -1545,6 +2069,7 @@
   }
 
   function updateInstallButtonVisibility() {
+    if (typeof document === "undefined" || document.readyState === "loading") return;
     const wrap = $("login-install-wrap");
     if (!wrap) return;
     const landing = $("landing-screen");
@@ -2080,6 +2605,8 @@
     const phone = $("su-phone").value.replace(/\D/g, "");
     const username = $("su-username").value.toLowerCase().replace(/\s+/g, "").trim();
     const password = $("su-password").value;
+    const catSelEl = $("su-category");
+    const businessCategory = catSelEl ? (catSelEl.value || "GENERAL") : "GENERAL";
 
     $("su-phone").value = phone;
     $("su-username").value = username;
@@ -2114,7 +2641,7 @@
     try {
       const json = await rawPost({
         action: "signup",
-        data: { shopName, ownerName, phone, username, password, planChoice: chosenPlan }
+        data: { shopName, ownerName, phone, username, password, planChoice: chosenPlan, businessCategory }
       });
 
       if (!json) {
@@ -2732,6 +3259,9 @@
       ws.stockMovements = [];
       ws.stockSearch = "";
       ws.stockFilter = "all";
+      ws.stockSubTab = "items";
+      ws.lossMonthFilter = "";
+      ws.lossTypeFilter = "all";
       ws.expenseSearch = "";
       ws.expenseCategoryFilter = "all";
       ws.expenseMonthFilter = "";
@@ -2951,6 +3481,7 @@
       : "Yes";
     const opening = isService ? 0 : round2(toNum(raw.OpeningStock ?? raw.openingStock ?? 0));
     const current = isService ? 0 : round2(toNum(raw.CurrentStock ?? raw.currentStock ?? opening));
+    const metaObj = parseItemMeta(raw.ItemMetaJSON ?? raw.itemMetaJSON ?? raw.ItemMeta ?? raw.meta);
     return {
       ItemID: normId(raw.ItemID || raw.itemId || raw.id),
       Name: String(raw.Name || raw.name || "").trim(),
@@ -2965,20 +3496,30 @@
       GSTRate: gst ? Math.max(0, toNum(raw.GSTRate ?? raw.gstRate ?? 5)) : 0,
       OpeningStock: opening,
       CurrentStock: current,
-      MinStockAlert: isService ? 0 : Math.max(0, round2(toNum(raw.MinStockAlert ?? raw.minStockAlert ?? 5)))
+      MinStockAlert: isService ? 0 : Math.max(0, round2(toNum(raw.MinStockAlert ?? raw.minStockAlert ?? 5))),
+      ItemMeta: metaObj,
+      ItemMetaJSON: Object.keys(metaObj).length ? JSON.stringify(metaObj) : ""
     };
   }
 
   function normalizeStockMovement(raw) {
     if (!raw || typeof raw !== "object") raw = {};
     const qty = round2(toNum(raw.QtyChange ?? raw.qtyChange ?? raw.Qty ?? raw.qty ?? 0));
+    const unitCost = Math.max(0, round2(toNum(raw.UnitCost ?? raw.unitCost ?? 0)));
+    const rawLossAmt = raw.LossAmount ?? raw.lossAmount;
+    const lossAmount = rawLossAmt !== undefined && rawLossAmt !== null && rawLossAmt !== ""
+      ? Math.max(0, round2(toNum(rawLossAmt)))
+      : (isLossMovement({ RefType: raw.RefType || raw.refType, MovementType: raw.MovementType || raw.movementType }) ? round2(Math.abs(qty) * unitCost) : 0);
     return {
       MovementID: normId(raw.MovementID || raw.movementId || raw.id),
       ItemID: normId(raw.ItemID || raw.itemId),
       ItemName: String(raw.ItemName || raw.itemName || "").trim(),
+      Unit: String(raw.Unit || raw.unit || "").trim().toUpperCase(),
       MovementDate: parseDateISO(raw.MovementDate || raw.movementDate) || getTodayISO(),
       MovementType: String(raw.MovementType || raw.movementType || "ADJUST_IN").trim().toUpperCase(),
       QtyChange: qty,
+      UnitCost: unitCost,
+      LossAmount: lossAmount,
       RefType: String(raw.RefType || raw.refType || "MANUAL").trim().toUpperCase(),
       RefID: normId(raw.RefID || raw.refId || ""),
       RefNo: String(raw.RefNo || raw.refNo || "").trim(),
@@ -3143,6 +3684,16 @@
             }
             const pickRate = rateMode === "purchase" ? ci.PurchaseRate : ci.SaleRate;
             if (pickRate > 0) target.rate = String(pickRate);
+            const cm = parseItemMeta(ci.ItemMeta || ci.ItemMetaJSON);
+            target.meta = { ...cm };
+            if (cm.designNo) target.designNo = cm.designNo;
+            if (cm.color || cm.cut) target.color = [cm.color, cm.cut].filter(Boolean).join(" · ");
+            if (cm.mrp) target.mrp = String(cm.mrp);
+            if (cm.batchNo || cm.expiryDate) target.batchNo = [cm.batchNo, cm.expiryDate ? fmtDate(cm.expiryDate) : ""].filter(Boolean).join(" / ");
+            if (cm.warrantyMonths) target.warrantyMonths = String(cm.warrantyMonths);
+            if (cm.size || cm.finish || cm.lotNo) {
+              target.metaNote = [cm.size, cm.finish, cm.lotNo ? `Lot ${cm.lotNo}` : ""].filter(Boolean).join(" · ");
+            }
             card.dataset.itemId = ci.ItemID;
             drop.classList.add("hidden");
             if (typeof opts.onSelect === "function") opts.onSelect(idx, ci);
@@ -4211,8 +4762,8 @@
               <input id="dc-vehicle" type="text" class="input" value="${esc(existingEx.vehicleNo)}" placeholder="e.g. RJ14 AB 1234" style="text-transform:uppercase;" />
             </div>
             <div class="form-field">
-              <label for="dc-packages">Total Packages / Nag</label>
-              <input id="dc-packages" type="text" class="input" value="${esc(existingEx.packages)}" placeholder="e.g. 5 Parcels, 10 Boxes" />
+              <label for="dc-packages">${esc(getActiveCategoryProfile().challanPkgLabel)}</label>
+              <input id="dc-packages" type="text" class="input" value="${esc(existingEx.packages)}" placeholder="e.g. 5 ${esc(getActiveCategoryProfile().challanPkgLabel)}" />
             </div>
           </div>
           ${
@@ -4463,7 +5014,15 @@
                   rate: String(it.rate ?? ""),
                   discountValue: dVal,
                   discountType: dType,
-                  gstRate: String(it.gstRate ?? "5")
+                  gstRate: String(it.gstRate ?? "5"),
+                  metaNote: String(it.metaNote || ""),
+                  designNo: String(it.designNo || ""),
+                  color: String(it.color || ""),
+                  mrp: it.mrp !== undefined ? String(it.mrp) : "",
+                  batchNo: String(it.batchNo || ""),
+                  serialNo: String(it.serialNo || ""),
+                  warrantyMonths: it.warrantyMonths !== undefined ? String(it.warrantyMonths) : "",
+                  meta: it.meta && typeof it.meta === "object" ? { ...it.meta } : {}
                 }
               : {
                   id: uid(),
@@ -4472,6 +5031,14 @@
                   qty: String(it.qty ?? "1"),
                   unit: String(it.unit || "NOS").toUpperCase(),
                   rate: String(it.rate ?? ""),
+                  metaNote: String(it.metaNote || ""),
+                  designNo: String(it.designNo || ""),
+                  color: String(it.color || ""),
+                  mrp: it.mrp !== undefined ? String(it.mrp) : "",
+                  batchNo: String(it.batchNo || ""),
+                  serialNo: String(it.serialNo || ""),
+                  warrantyMonths: it.warrantyMonths !== undefined ? String(it.warrantyMonths) : "",
+                  meta: it.meta && typeof it.meta === "object" ? { ...it.meta } : {},
                   discountValue: dVal,
                   discountType: dType
                 };
@@ -4680,14 +5247,18 @@
         </div>
         ${
           isInventoryEnabled()
-            ? `<div class="ov-kpi-card ov-accent-sky ov-clickable" id="dash-stock-kpi" role="button" tabindex="0">
-                <div class="ov-kpi-label">Inventory / Stock</div>
-                <div class="ov-kpi-value" style="color:#0369A1;">${esc(fmtINR(stockStats.stockValue))}</div>
-                <div class="ov-kpi-sub" style="display:flex;align-items:center;gap:4px;">
-                  <span>${stockStats.trackedCount} tracked</span>
-                  ${stockStats.lowCount + stockStats.outCount > 0 ? `<span class="stock-pill ${stockStats.outCount > 0 ? "out" : "low"}" style="font-size:9.5px;padding:0 5px;">${stockStats.lowCount + stockStats.outCount} Low</span>` : ""}
-                </div>
-              </div>`
+            ? (() => {
+                const mLoss = getMonthLossSummary();
+                return `<div class="ov-kpi-card ov-accent-sky ov-clickable" id="dash-stock-kpi" role="button" tabindex="0">
+                  <div class="ov-kpi-label">Inventory / Stock</div>
+                  <div class="ov-kpi-value" style="color:#0369A1;">${esc(fmtINR(stockStats.stockValue))}</div>
+                  <div class="ov-kpi-sub" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                    <span>${stockStats.trackedCount} tracked</span>
+                    ${stockStats.lowCount + stockStats.outCount > 0 ? `<span class="stock-pill ${stockStats.outCount > 0 ? "out" : "low"}" style="font-size:9.5px;padding:0 5px;">${stockStats.lowCount + stockStats.outCount} Low</span>` : ""}
+                    ${mLoss.value > 0.004 ? `<span class="ov-loss-chip">&middot; Loss: ${esc(fmtINR(mLoss.value))}</span>` : ""}
+                  </div>
+                </div>`;
+              })()
             : ""
         }
       </div>
@@ -4856,16 +5427,28 @@
     });
 
     if (!Array.isArray(ws.draft.adjustments)) ws.draft.adjustments = [];
-    const validAdjustments = getValidAdjustments(ws.draft.adjustments);
-    const adjustmentNet = computeAdjustmentNet(validAdjustments);
+    const adjCalc = computeAdjustmentsBreakdown(ws.draft.adjustments, gst, isInterState);
+    const { validAdjustments, adjTaxableTotal, adjCgstTotal, adjSgstTotal, adjIgstTotal, adjPostTaxTotal, adjustmentNet } = adjCalc;
 
     if (gst) {
-      const cgst = isInterState ? 0 : round2(totalTax / 2);
-      const sgst = isInterState ? 0 : round2(totalTax - cgst);
-      const igst = isInterState ? totalTax : 0;
-      const baseTotalBeforeAdjustments = round2(taxableAmount + cgst + sgst + igst);
-      const adjTooHigh = baseTotalBeforeAdjustments + adjustmentNet < -0.004;
-      const preRoundTotal = Math.max(0, round2(baseTotalBeforeAdjustments + adjustmentNet));
+      const itemsCgst = isInterState ? 0 : round2(totalTax / 2);
+      const itemsSgst = isInterState ? 0 : round2(totalTax - itemsCgst);
+      const itemsIgst = isInterState ? totalTax : 0;
+      const itemsTaxable = taxableAmount;
+      const totalTaxable = round2(itemsTaxable + adjTaxableTotal);
+      const cgst = round2(itemsCgst + adjCgstTotal);
+      const sgst = round2(itemsSgst + adjSgstTotal);
+      const igst = round2(itemsIgst + adjIgstTotal);
+      const baseTotalBeforeAdjustments = round2(itemsTaxable + itemsCgst + itemsSgst + itemsIgst);
+      const rawPreRoundTotal = round2(totalTaxable + cgst + sgst + igst + adjPostTaxTotal);
+      const taxableNeg = totalTaxable < -0.004;
+      const adjTooHigh = taxableNeg || rawPreRoundTotal < -0.004;
+      const adjWarnMsg = taxableNeg
+        ? "Taxable amount negative ho raha hai — pre-tax Less kam karein."
+        : rawPreRoundTotal < -0.004
+        ? "Less amount bill total se zyada hai"
+        : "";
+      const preRoundTotal = Math.max(0, rawPreRoundTotal);
       const roundedTotal = Math.round(preRoundTotal);
       const roundOff = round2(roundedTotal - preRoundTotal);
       return {
@@ -4876,14 +5459,22 @@
         itemsCalc,
         grossTotal,
         totalDiscount: itemsDiscountTotal,
-        taxableAmount,
+        itemsTaxable,
+        taxableAmount: totalTaxable,
         cgst,
         sgst,
         igst,
+        adjCalc,
+        adjTaxableTotal,
+        adjCgstTotal,
+        adjSgstTotal,
+        adjIgstTotal,
+        adjPostTaxTotal,
         baseTotalBeforeAdjustments,
         validAdjustments,
         adjustmentNet,
         adjTooHigh,
+        adjWarnMsg,
         preRoundTotal,
         roundOff,
         grandTotal: roundedTotal
@@ -4893,6 +5484,7 @@
     const billDiscount = Math.min(subTotal, Math.max(0, round2(ws.draft.discount)));
     const baseTotalBeforeAdjustments = Math.max(0, round2(subTotal - billDiscount));
     const adjTooHigh = baseTotalBeforeAdjustments + adjustmentNet < -0.004;
+    const adjWarnMsg = adjTooHigh ? "Less amount bill total se zyada hai" : "";
     const grandTotal = Math.max(0, round2(baseTotalBeforeAdjustments + adjustmentNet));
     const totalDiscount = round2(itemsDiscountTotal + billDiscount);
     return {
@@ -4903,10 +5495,14 @@
       discount: billDiscount,
       itemsDiscountTotal,
       totalDiscount,
+      adjCalc,
+      adjTaxableTotal: 0,
+      adjPostTaxTotal: adjustmentNet,
       baseTotalBeforeAdjustments,
       validAdjustments,
       adjustmentNet,
       adjTooHigh,
+      adjWarnMsg,
       roundOff: 0,
       grandTotal
     };
@@ -4980,6 +5576,7 @@
                   </select>
                 </div>
               </div>
+              ${renderCategoryItemStripsHtml(it, idx, "data-it-field")}
               <div class="item-line-preview">
                 <span>Taxable: ${esc(fmtINR(lc.taxable))}</span>
                 <span>Tax: ${esc(fmtINR(lc.taxAmount))}</span>
@@ -5012,6 +5609,7 @@
                   <span class="disc-hint" data-disc-hint="${idx}">${esc(discHintText)}</span>
                 </div>
               </div>
+              ${renderCategoryItemStripsHtml(it, idx, "data-it-field")}
               <div class="item-line-preview">
                 <span>${lc.discount > 0 ? `After Disc (-${esc(fmtINR(lc.discount))})` : "Line Amount"}</span>
                 <strong>${esc(fmtINR(lc.total))}</strong>
@@ -5147,9 +5745,11 @@
           <div class="card-head">
             <h3>Bill Summary</h3>
           </div>
+          ${gst ? renderAdjustmentsEditorHtml(d.adjustments, "nb", true, calc.adjTooHigh, calc.adjCalc, calc.isInterState, calc.adjWarnMsg) : ""}
           <div id="nb-summary-body">${renderDraftSummaryInner(calc, paidPreview)}</div>
-          ${renderAdjustmentsEditorHtml(d.adjustments, "nb", gst, calc.adjTooHigh)}
+          ${!gst ? renderAdjustmentsEditorHtml(d.adjustments, "nb", false, calc.adjTooHigh, calc.adjCalc, false, calc.adjWarnMsg) : ""}
           <div class="summary-rows" style="margin-top:8px;">
+            ${gst ? `<div class="summary-row ${Math.abs(calc.adjPostTaxTotal) > 0.004 ? "" : "hidden"}" id="nb-posttax-row"><span class="text-muted">Post-Tax Adjustment</span><strong id="nb-posttax-val" class="${calc.adjPostTaxTotal < 0 ? "text-green" : ""}">${calc.adjPostTaxTotal >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.adjPostTaxTotal)))}</strong></div>` : ""}
             ${gst ? `<div class="summary-row"><span class="text-muted">Round Off</span><span id="nb-roundoff-val">${calc.roundOff >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.roundOff)))}</span></div>` : ""}
             <div class="summary-row total"><span>Grand Total</span><span id="nb-grand-total-val">${esc(fmtINR(calc.grandTotal))}</span></div>
             ${(() => { const { separateAdjusted, cnAmount } = getEditingBillOffsets(); const due = Math.max(0, round2(calc.grandTotal - separateAdjusted - cnAmount - paidPreview)); return `${cnAmount > 0.005 ? `<div class="summary-row"><span class="text-muted">Credit Notes Linked</span><strong class="text-green">- ${esc(fmtINR(cnAmount))}</strong></div>` : ""}${separateAdjusted > 0.005 ? `<div class="summary-row"><span class="text-muted">Adjusted via Payments</span><strong class="text-green">${esc(fmtINR(separateAdjusted))}</strong></div>` : ""}${paidPreview > 0 ? `<div class="summary-row"><span class="text-green">Paid at Creation</span><strong class="text-green" id="nb-paid-val">${esc(fmtINR(paidPreview))}</strong></div>` : ""}<div class="summary-row"><span class="text-muted">Balance Due</span><strong id="nb-due-val" class="${due > 0.01 ? "text-red" : "text-green"}">${esc(fmtINR(due))}</strong></div>`; })()}
@@ -5220,7 +5820,9 @@
         <div class="tax-mode-pill">${stateInfo}</div>
         <div class="summary-rows">
           <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green" id="nb-total-disc-val">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
-          <div class="summary-row"><span class="text-muted">Taxable Amount</span><strong id="nb-taxable-val">${esc(fmtINR(calc.taxableAmount))}</strong></div>
+          <div class="summary-row ${Math.abs(calc.adjTaxableTotal || 0) > 0.004 ? "" : "hidden"}" id="nb-items-tax-row"><span class="text-muted">Items Taxable</span><span id="nb-items-tax-val">${esc(fmtINR(calc.itemsTaxable ?? calc.taxableAmount))}</span></div>
+          <div class="summary-row ${Math.abs(calc.adjTaxableTotal || 0) > 0.004 ? "" : "hidden"}" id="nb-adj-taxable-row"><span class="text-muted">Other Charges (Taxable)</span><span id="nb-adj-taxable-val" class="${(calc.adjTaxableTotal || 0) < 0 ? "text-green" : ""}">${(calc.adjTaxableTotal || 0) >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.adjTaxableTotal || 0)))}</span></div>
+          <div class="summary-row"><span class="text-muted"><strong>Taxable Amount</strong></span><strong id="nb-taxable-val">${esc(fmtINR(calc.taxableAmount))}</strong></div>
           ${
             calc.isInterState
               ? `<div class="summary-row"><span class="text-muted">IGST</span><span id="nb-igst-val">${esc(fmtINR(calc.igst))}</span></div>`
@@ -5271,7 +5873,10 @@
         dueEl.className = due > 0.01 ? "text-red" : "text-green";
       }
       const warnEl = container.querySelector("#nb-adj-warn");
-      if (warnEl) warnEl.classList.toggle("hidden", !nextCalc.adjTooHigh);
+      if (warnEl) {
+        warnEl.textContent = nextCalc.adjWarnMsg || "Less amount bill total se zyada hai";
+        warnEl.classList.toggle("hidden", !nextCalc.adjTooHigh);
+      }
       const saveBtn = container.querySelector("#nb-save-btn");
       if (saveBtn) {
         saveBtn.textContent = `${ws.draft.editingBillId ? "Update Bill" : "Save Bill"} (${fmtINR(nextCalc.grandTotal)})`;
@@ -5319,6 +5924,16 @@
       }
     });
 
+    // Update live tax pill inside each adjustment row without touching input focus
+    if (isGSTMode() && calc.adjCalc && Array.isArray(calc.adjCalc.rowCalcs)) {
+      calc.adjCalc.rowCalcs.forEach((rc, idx) => {
+        const pill = container.querySelector(`[data-nb-adj-tax="${idx}"]`);
+        if (pill) {
+          pill.textContent = formatAdjTaxPillText(rc, calc.isInterState);
+          pill.className = `adj-tax-pill ${rc.sign < 0 ? "less" : ""}`;
+        }
+      });
+    }
     // Update summary without losing focus on discount or adjustment inputs
     const activeEl = document.activeElement;
     const activeId = activeEl ? activeEl.id : "";
@@ -5327,6 +5942,34 @@
     if (sumBody && activeId !== "nb-discount" && !inAdj) {
       sumBody.innerHTML = renderDraftSummaryInner(calc, paidPreview);
       bindDiscountInput(container);
+    } else if (isGSTMode()) {
+      const itRow = container.querySelector("#nb-items-tax-row");
+      const adRow = container.querySelector("#nb-adj-taxable-row");
+      const showAdjTax = Math.abs(calc.adjTaxableTotal || 0) > 0.004;
+      if (itRow) itRow.classList.toggle("hidden", !showAdjTax);
+      if (adRow) adRow.classList.toggle("hidden", !showAdjTax);
+      const itVal = container.querySelector("#nb-items-tax-val");
+      if (itVal) itVal.textContent = fmtINR(calc.itemsTaxable ?? calc.taxableAmount);
+      const adVal = container.querySelector("#nb-adj-taxable-val");
+      if (adVal) {
+        adVal.textContent = `${calc.adjTaxableTotal >= 0 ? "+" : "-"}${fmtINR(Math.abs(calc.adjTaxableTotal || 0))}`;
+        adVal.className = (calc.adjTaxableTotal || 0) < 0 ? "text-green" : "";
+      }
+      const taxVal = container.querySelector("#nb-taxable-val");
+      if (taxVal) taxVal.textContent = fmtINR(calc.taxableAmount);
+      const igVal = container.querySelector("#nb-igst-val");
+      if (igVal) igVal.textContent = fmtINR(calc.igst);
+      const cgVal = container.querySelector("#nb-cgst-val");
+      if (cgVal) cgVal.textContent = fmtINR(calc.cgst);
+      const sgVal = container.querySelector("#nb-sgst-val");
+      if (sgVal) sgVal.textContent = fmtINR(calc.sgst);
+    }
+    const postRow = container.querySelector("#nb-posttax-row");
+    if (postRow) postRow.classList.toggle("hidden", Math.abs(calc.adjPostTaxTotal || 0) <= 0.004);
+    const postVal = container.querySelector("#nb-posttax-val");
+    if (postVal) {
+      postVal.textContent = `${(calc.adjPostTaxTotal || 0) >= 0 ? "+" : "-"}${fmtINR(Math.abs(calc.adjPostTaxTotal || 0))}`;
+      postVal.className = (calc.adjPostTaxTotal || 0) < 0 ? "text-green" : "";
     }
     const { separateAdjusted, cnAmount } = getEditingBillOffsets();
     const due = Math.max(0, round2(calc.grandTotal - separateAdjusted - cnAmount - paidPreview));
@@ -5339,7 +5982,10 @@
     const dueEl = container.querySelector("#nb-due-val");
     if (dueEl) { dueEl.textContent = fmtINR(due); dueEl.className = due > 0.01 ? "text-red" : "text-green"; }
     const warnEl = container.querySelector("#nb-adj-warn");
-    if (warnEl) warnEl.classList.toggle("hidden", !calc.adjTooHigh);
+    if (warnEl) {
+      warnEl.textContent = calc.adjWarnMsg || "Less amount bill total se zyada hai";
+      warnEl.classList.toggle("hidden", !calc.adjTooHigh);
+    }
     const saveBtn = container.querySelector("#nb-save-btn");
     if (saveBtn) {
       saveBtn.textContent = `${d.editingBillId ? "Update Bill" : `Save ${isGSTMode() ? "Tax Invoice" : "Bill"}`} (${fmtINR(calc.grandTotal)})`;
@@ -5454,7 +6100,7 @@
         const item = ws.draft.items[idx];
         if (!item) return;
         const cardEl = inp.closest(".bi-card");
-        if (!handleItemUnitField(item, field, e.target.value, cardEl)) {
+        if (!handleItemUnitField(item, field, e.target.value, cardEl) && !handleSqftCalcField(item, field, e.target.value, cardEl, idx)) {
           item[field] = e.target.value;
         }
         refreshNewBillTotalsOnly(container);
@@ -5473,7 +6119,9 @@
       ws.draft.adjustments,
       "nb",
       () => renderNewBillView(container),
-      () => refreshNewBillTotalsOnly(container)
+      () => refreshNewBillTotalsOnly(container),
+      () => ws.draft.items,
+      isGSTMode()
     );
 
     container.querySelectorAll("[data-pay-type]").forEach((btn) => {
@@ -5532,7 +6180,7 @@
     }
 
     if (calc.adjTooHigh) {
-      showToast("Less amount bill total se zyada hai.", "error");
+      showToast(calc.adjWarnMsg || "Less amount bill total se zyada hai.", "error");
       return;
     }
 
@@ -5585,7 +6233,8 @@
           gstRate: it.gstRate,
           taxable: it.taxable,
           taxAmount: it.taxAmount,
-          total: it.total
+          total: it.total,
+          ...pickLineItemMetaPayload(it)
         })),
         ExtraJSON: Object.keys(extraObj).length > 0 ? JSON.stringify(extraObj) : "",
         TotalDiscount: calc.totalDiscount,
@@ -5617,7 +6266,8 @@
           discountValue: it.discountValue,
           discountType: it.discountType,
           discount: it.discount,
-          total: it.total
+          total: it.total,
+          ...pickLineItemMetaPayload(it)
         })),
         ExtraJSON: JSON.stringify(ngExtraObj),
         SubTotal: calc.subTotal,
@@ -6574,7 +7224,15 @@
                   rate: String(it.rate ?? ""),
                   discountValue: dVal,
                   discountType: dType,
-                  gstRate: String(it.gstRate ?? "5")
+                  gstRate: String(it.gstRate ?? "5"),
+                  metaNote: String(it.metaNote || ""),
+                  designNo: String(it.designNo || ""),
+                  color: String(it.color || ""),
+                  mrp: it.mrp !== undefined ? String(it.mrp) : "",
+                  batchNo: String(it.batchNo || ""),
+                  serialNo: String(it.serialNo || ""),
+                  warrantyMonths: it.warrantyMonths !== undefined ? String(it.warrantyMonths) : "",
+                  meta: it.meta && typeof it.meta === "object" ? { ...it.meta } : {}
                 }
               : {
                   id: uid(),
@@ -6583,6 +7241,14 @@
                   qty: String(it.qty ?? "1"),
                   unit: String(it.unit || "NOS").toUpperCase(),
                   rate: String(it.rate ?? ""),
+                  metaNote: String(it.metaNote || ""),
+                  designNo: String(it.designNo || ""),
+                  color: String(it.color || ""),
+                  mrp: it.mrp !== undefined ? String(it.mrp) : "",
+                  batchNo: String(it.batchNo || ""),
+                  serialNo: String(it.serialNo || ""),
+                  warrantyMonths: it.warrantyMonths !== undefined ? String(it.warrantyMonths) : "",
+                  meta: it.meta && typeof it.meta === "object" ? { ...it.meta } : {},
                   discountValue: dVal,
                   discountType: dType
                 };
@@ -8031,8 +8697,8 @@
         const dType = it.discountType === "Rs" ? "Rs" : it.discountType === "%" ? "%" : toNum(it.discount) > 0 ? "Rs" : "%";
         const dVal = it.discountValue !== undefined && it.discountValue !== "" ? String(it.discountValue) : toNum(it.discount) > 0 ? String(it.discount) : "";
         return gst
-          ? { id: uid(), itemId: String(it.itemId || ""), name: String(it.name || ""), hsn: String(it.hsn || ""), qty: String(it.qty ?? "1"), unit: String(it.unit || "NOS").toUpperCase(), unitMode: "", customUnit: "", rate: String(it.rate ?? ""), discountValue: dVal, discountType: dType, gstRate: String(it.gstRate ?? "5") }
-          : { id: uid(), itemId: String(it.itemId || ""), name: String(it.name || ""), qty: String(it.qty ?? "1"), unit: String(it.unit || "NOS").toUpperCase(), unitMode: "", customUnit: "", rate: String(it.rate ?? ""), discountValue: dVal, discountType: dType };
+          ? { id: uid(), itemId: String(it.itemId || ""), name: String(it.name || ""), hsn: String(it.hsn || ""), qty: String(it.qty ?? "1"), unit: String(it.unit || "NOS").toUpperCase(), unitMode: "", customUnit: "", rate: String(it.rate ?? ""), discountValue: dVal, discountType: dType, gstRate: String(it.gstRate ?? "5"), metaNote: String(it.metaNote || ""), designNo: String(it.designNo || ""), color: String(it.color || ""), mrp: it.mrp !== undefined ? String(it.mrp) : "", batchNo: String(it.batchNo || ""), serialNo: String(it.serialNo || ""), warrantyMonths: it.warrantyMonths !== undefined ? String(it.warrantyMonths) : "", meta: it.meta && typeof it.meta === "object" ? { ...it.meta } : {} }
+          : { id: uid(), itemId: String(it.itemId || ""), name: String(it.name || ""), qty: String(it.qty ?? "1"), unit: String(it.unit || "NOS").toUpperCase(), unitMode: "", customUnit: "", rate: String(it.rate ?? ""), discountValue: dVal, discountType: dType, metaNote: String(it.metaNote || ""), designNo: String(it.designNo || ""), color: String(it.color || ""), mrp: it.mrp !== undefined ? String(it.mrp) : "", batchNo: String(it.batchNo || ""), serialNo: String(it.serialNo || ""), warrantyMonths: it.warrantyMonths !== undefined ? String(it.warrantyMonths) : "", meta: it.meta && typeof it.meta === "object" ? { ...it.meta } : {} };
       }) : [createEmptyItem(ws.activeMode)],
       discount: !gst && toNum(pur.Discount) > 0 ? String(pur.Discount) : "",
       paymentType: payType,
@@ -8080,22 +8746,35 @@
       return { ...it, qty, unit, rate, discountValue, discountType, discount, total: lineNet };
     });
     if (!Array.isArray(d.adjustments)) d.adjustments = [];
-    const validAdjustments = getValidAdjustments(d.adjustments);
-    const adjustmentNet = computeAdjustmentNet(validAdjustments);
+    const adjCalc = computeAdjustmentsBreakdown(d.adjustments, gst, isInterState);
+    const { validAdjustments, adjTaxableTotal, adjCgstTotal, adjSgstTotal, adjIgstTotal, adjPostTaxTotal, adjustmentNet } = adjCalc;
     if (gst) {
-      const cgst = isInterState ? 0 : round2(totalTax / 2);
-      const sgst = isInterState ? 0 : round2(totalTax - cgst);
-      const igst = isInterState ? totalTax : 0;
-      const baseTotalBeforeAdjustments = round2(taxableAmount + cgst + sgst + igst);
-      const adjTooHigh = baseTotalBeforeAdjustments + adjustmentNet < -0.004;
-      const preRoundTotal = Math.max(0, round2(baseTotalBeforeAdjustments + adjustmentNet));
+      const itemsCgst = isInterState ? 0 : round2(totalTax / 2);
+      const itemsSgst = isInterState ? 0 : round2(totalTax - itemsCgst);
+      const itemsIgst = isInterState ? totalTax : 0;
+      const itemsTaxable = taxableAmount;
+      const totalTaxable = round2(itemsTaxable + adjTaxableTotal);
+      const cgst = round2(itemsCgst + adjCgstTotal);
+      const sgst = round2(itemsSgst + adjSgstTotal);
+      const igst = round2(itemsIgst + adjIgstTotal);
+      const baseTotalBeforeAdjustments = round2(itemsTaxable + itemsCgst + itemsSgst + itemsIgst);
+      const rawPreRoundTotal = round2(totalTaxable + cgst + sgst + igst + adjPostTaxTotal);
+      const taxableNeg = totalTaxable < -0.004;
+      const adjTooHigh = taxableNeg || rawPreRoundTotal < -0.004;
+      const adjWarnMsg = taxableNeg
+        ? "Taxable amount negative ho raha hai — pre-tax Less kam karein."
+        : rawPreRoundTotal < -0.004
+        ? "Less amount bill total se zyada hai"
+        : "";
+      const preRoundTotal = Math.max(0, rawPreRoundTotal);
       const grandTotal = Math.round(preRoundTotal);
-      return { supplier, bizSC, supSC, isInterState, itemsCalc, totalDiscount: itemsDiscountTotal, taxableAmount, cgst, sgst, igst, baseTotalBeforeAdjustments, validAdjustments, adjustmentNet, adjTooHigh, preRoundTotal, roundOff: round2(grandTotal - preRoundTotal), grandTotal };
+      return { supplier, bizSC, supSC, isInterState, itemsCalc, totalDiscount: itemsDiscountTotal, itemsTaxable, taxableAmount: totalTaxable, cgst, sgst, igst, adjCalc, adjTaxableTotal, adjCgstTotal, adjSgstTotal, adjIgstTotal, adjPostTaxTotal, baseTotalBeforeAdjustments, validAdjustments, adjustmentNet, adjTooHigh, adjWarnMsg, preRoundTotal, roundOff: round2(grandTotal - preRoundTotal), grandTotal };
     }
     const billDisc = Math.min(subTotal, Math.max(0, round2(d.discount)));
     const baseTotalBeforeAdjustments = Math.max(0, round2(subTotal - billDisc));
     const adjTooHigh = baseTotalBeforeAdjustments + adjustmentNet < -0.004;
-    return { supplier, itemsCalc, subTotal, discount: billDisc, totalDiscount: round2(itemsDiscountTotal + billDisc), baseTotalBeforeAdjustments, validAdjustments, adjustmentNet, adjTooHigh, roundOff: 0, grandTotal: Math.max(0, round2(baseTotalBeforeAdjustments + adjustmentNet)) };
+    const adjWarnMsg = adjTooHigh ? "Less amount bill total se zyada hai" : "";
+    return { supplier, itemsCalc, subTotal, discount: billDisc, totalDiscount: round2(itemsDiscountTotal + billDisc), adjCalc, adjTaxableTotal: 0, adjPostTaxTotal: adjustmentNet, baseTotalBeforeAdjustments, validAdjustments, adjustmentNet, adjTooHigh, adjWarnMsg, roundOff: 0, grandTotal: Math.max(0, round2(baseTotalBeforeAdjustments + adjustmentNet)) };
   }
 
   function renderPurchaseBillView(container) {
@@ -8157,6 +8836,7 @@
                 <select data-pb-field="gstRate" data-idx="${idx}">${GST_RATES.map((r) => `<option value="${r}" ${Number(it.gstRate) === r ? "selected" : ""}>${r}%</option>`).join("")}</select>
               </div>
             </div>
+            ${renderCategoryItemStripsHtml(it, idx, "data-pb-field")}
             <div class="item-line-preview"><span>Taxable: ${esc(fmtINR(lc.taxable))}</span><span>Tax: ${esc(fmtINR(lc.taxAmount))}</span><strong>Total: ${esc(fmtINR(lc.total))}</strong></div>
           ` : `
             <div class="bi-row-2">
@@ -8174,6 +8854,7 @@
                 <span class="disc-hint" data-pb-disc-hint="${idx}">${esc(discHint)}</span>
               </div>
             </div>
+            ${renderCategoryItemStripsHtml(it, idx, "data-pb-field")}
             <div class="item-line-preview"><span>${lc.discount > 0 ? `After Disc (-${esc(fmtINR(lc.discount))})` : "Line Amount"}</span><strong>${esc(fmtINR(lc.total))}</strong></div>
           `}
         </div>
@@ -8238,12 +8919,23 @@
         <div class="nb-summary-sticky card">
           <div class="card-head"><h3>Purchase Summary</h3></div>
           <div id="pb-summary-body">
-            <div class="summary-rows">
-              ${gst ? `<div class="summary-row"><span class="text-muted">Taxable Amount</span><strong>${esc(fmtINR(calc.taxableAmount))}</strong></div>${calc.isInterState ? `<div class="summary-row"><span class="text-muted">IGST</span><span>${esc(fmtINR(calc.igst))}</span></div>` : `<div class="summary-row"><span class="text-muted">CGST</span><span>${esc(fmtINR(calc.cgst))}</span></div><div class="summary-row"><span class="text-muted">SGST</span><span>${esc(fmtINR(calc.sgst))}</span></div>`}` : `<div class="summary-row"><span class="text-muted">Sub Total</span><strong>${esc(fmtINR(calc.subTotal))}</strong></div><div class="summary-row"><label class="text-muted" style="font-size:13px;">Extra Disc (₹)</label><input id="pb-bill-disc" type="number" step="any" min="0" class="input" style="width:110px;min-height:36px;text-align:right;" value="${esc(d.discount)}" /></div>`}
-              <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
+            ${gst ? renderAdjustmentsEditorHtml(d.adjustments, "pb", true, calc.adjTooHigh, calc.adjCalc, calc.isInterState, calc.adjWarnMsg) : ""}
+            <div class="summary-rows" style="${gst ? "margin-top:8px;" : ""}">
+              ${gst ? `
+                <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green" id="pb-disc-val">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
+                <div class="summary-row ${Math.abs(calc.adjTaxableTotal || 0) > 0.004 ? "" : "hidden"}" id="pb-items-tax-row"><span class="text-muted">Items Taxable</span><span id="pb-items-tax-val">${esc(fmtINR(calc.itemsTaxable ?? calc.taxableAmount))}</span></div>
+                <div class="summary-row ${Math.abs(calc.adjTaxableTotal || 0) > 0.004 ? "" : "hidden"}" id="pb-adj-taxable-row"><span class="text-muted">Other Charges (Taxable)</span><span id="pb-adj-taxable-val" class="${(calc.adjTaxableTotal || 0) < 0 ? "text-green" : ""}">${(calc.adjTaxableTotal || 0) >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.adjTaxableTotal || 0)))}</span></div>
+                <div class="summary-row"><span class="text-muted"><strong>Taxable Amount</strong></span><strong id="pb-taxable-val">${esc(fmtINR(calc.taxableAmount))}</strong></div>
+                ${calc.isInterState ? `<div class="summary-row"><span class="text-muted">IGST</span><span id="pb-igst-val">${esc(fmtINR(calc.igst))}</span></div>` : `<div class="summary-row"><span class="text-muted">CGST</span><span id="pb-cgst-val">${esc(fmtINR(calc.cgst))}</span></div><div class="summary-row"><span class="text-muted">SGST</span><span id="pb-sgst-val">${esc(fmtINR(calc.sgst))}</span></div>`}
+              ` : `
+                <div class="summary-row"><span class="text-muted">Sub Total</span><strong id="pb-subtotal-val">${esc(fmtINR(calc.subTotal))}</strong></div>
+                <div class="summary-row"><label class="text-muted" style="font-size:13px;">Extra Disc (₹)</label><input id="pb-bill-disc" type="number" step="any" min="0" class="input" style="width:110px;min-height:36px;text-align:right;" value="${esc(d.discount)}" /></div>
+                <div class="summary-row"><span class="text-muted">Total Discount</span><span class="text-green" id="pb-disc-val">${calc.totalDiscount > 0 ? "- " : ""}${esc(fmtINR(calc.totalDiscount))}</span></div>
+              `}
             </div>
-            ${renderAdjustmentsEditorHtml(d.adjustments, "pb", gst, calc.adjTooHigh)}
+            ${!gst ? renderAdjustmentsEditorHtml(d.adjustments, "pb", false, calc.adjTooHigh, calc.adjCalc, false, calc.adjWarnMsg) : ""}
             <div class="summary-rows" style="margin-top:8px;">
+              ${gst ? `<div class="summary-row ${Math.abs(calc.adjPostTaxTotal || 0) > 0.004 ? "" : "hidden"}" id="pb-posttax-row"><span class="text-muted">Post-Tax Adjustment</span><strong id="pb-posttax-val" class="${(calc.adjPostTaxTotal || 0) < 0 ? "text-green" : ""}">${(calc.adjPostTaxTotal || 0) >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.adjPostTaxTotal || 0)))}</strong></div>` : ""}
               ${gst ? `<div class="summary-row"><span class="text-muted">Round Off</span><span id="pb-ro-val">${calc.roundOff >= 0 ? "+" : "-"}${esc(fmtINR(Math.abs(calc.roundOff)))}</span></div>` : ""}
               <div class="summary-row total"><span>Grand Total</span><span id="pb-gt-val">${esc(fmtINR(calc.grandTotal))}</span></div>
               ${retAmt > 0.005 ? `<div class="summary-row"><span class="text-muted">Return Notes</span><strong class="text-green">- ${esc(fmtINR(retAmt))}</strong></div>` : ""}
@@ -8306,10 +8998,41 @@
         const pv = card.querySelector(".item-line-preview");
         if (pv) pv.innerHTML = gst ? `<span>Taxable: ${esc(fmtINR(lc.taxable))}</span><span>Tax: ${esc(fmtINR(lc.taxAmount))}</span><strong>Total: ${esc(fmtINR(lc.total))}</strong>` : `<span>${lc.discount > 0 ? `After Disc (-${esc(fmtINR(lc.discount))})` : "Line Amount"}</span><strong>${esc(fmtINR(lc.total))}</strong>`;
       });
+      if (gst && nc.adjCalc && Array.isArray(nc.adjCalc.rowCalcs)) {
+        nc.adjCalc.rowCalcs.forEach((rc, idx) => {
+          const pill = container.querySelector(`[data-pb-adj-tax="${idx}"]`);
+          if (pill) {
+            pill.textContent = formatAdjTaxPillText(rc, nc.isInterState);
+            pill.className = `adj-tax-pill ${rc.sign < 0 ? "less" : ""}`;
+          }
+        });
+      }
+      const dEl = container.querySelector("#pb-disc-val");
+      if (dEl) dEl.textContent = `${nc.totalDiscount > 0 ? "- " : ""}${fmtINR(nc.totalDiscount)}`;
+      if (gst) {
+        const itRow = container.querySelector("#pb-items-tax-row");
+        const adRow = container.querySelector("#pb-adj-taxable-row");
+        const showAdjTax = Math.abs(nc.adjTaxableTotal || 0) > 0.004;
+        if (itRow) itRow.classList.toggle("hidden", !showAdjTax);
+        if (adRow) adRow.classList.toggle("hidden", !showAdjTax);
+        const itVal = container.querySelector("#pb-items-tax-val"); if (itVal) itVal.textContent = fmtINR(nc.itemsTaxable ?? nc.taxableAmount);
+        const adVal = container.querySelector("#pb-adj-taxable-val");
+        if (adVal) { adVal.textContent = `${nc.adjTaxableTotal >= 0 ? "+" : "-"}${fmtINR(Math.abs(nc.adjTaxableTotal || 0))}`; adVal.className = (nc.adjTaxableTotal || 0) < 0 ? "text-green" : ""; }
+        const tx = container.querySelector("#pb-taxable-val"); if (tx) tx.textContent = fmtINR(nc.taxableAmount);
+        const ig = container.querySelector("#pb-igst-val"); if (ig) ig.textContent = fmtINR(nc.igst);
+        const cg = container.querySelector("#pb-cgst-val"); if (cg) cg.textContent = fmtINR(nc.cgst);
+        const sg = container.querySelector("#pb-sgst-val"); if (sg) sg.textContent = fmtINR(nc.sgst);
+        const pr = container.querySelector("#pb-posttax-row"); if (pr) pr.classList.toggle("hidden", Math.abs(nc.adjPostTaxTotal || 0) <= 0.004);
+        const pv2 = container.querySelector("#pb-posttax-val");
+        if (pv2) { pv2.textContent = `${(nc.adjPostTaxTotal || 0) >= 0 ? "+" : "-"}${fmtINR(Math.abs(nc.adjPostTaxTotal || 0))}`; pv2.className = (nc.adjPostTaxTotal || 0) < 0 ? "text-green" : ""; }
+      } else {
+        const subEl = container.querySelector("#pb-subtotal-val"); if (subEl) subEl.textContent = fmtINR(nc.subTotal);
+      }
       const pvAmt = d.paymentType === "full" ? nc.grandTotal : d.paymentType === "partial" ? Math.min(nc.grandTotal, Math.max(0, round2(d.partialAmount))) : 0;
       const ro = container.querySelector("#pb-ro-val"); if (ro) ro.textContent = `${nc.roundOff >= 0 ? "+" : "-"}${fmtINR(Math.abs(nc.roundOff))}`;
       const gt = container.querySelector("#pb-gt-val"); if (gt) gt.textContent = fmtINR(nc.grandTotal);
-      const warn = container.querySelector("#pb-adj-warn"); if (warn) warn.classList.toggle("hidden", !nc.adjTooHigh);
+      const warn = container.querySelector("#pb-adj-warn");
+      if (warn) { warn.textContent = nc.adjWarnMsg || "Less amount bill total se zyada hai"; warn.classList.toggle("hidden", !nc.adjTooHigh); }
       const due = container.querySelector("#pb-due-val");
       const dueNum = Math.max(0, round2(nc.grandTotal - sepAdj - retAmt - pvAmt));
       if (due) { due.textContent = fmtINR(dueNum); due.className = dueNum > 0.01 ? "text-red" : "text-green"; }
@@ -8322,7 +9045,7 @@
     container.querySelectorAll("[data-pb-field]").forEach((inp) => {
       inp.addEventListener(inp.tagName === "SELECT" ? "change" : "input", (e) => {
         const i = Number(inp.dataset.idx); const it = d.items[i]; if (!it) return;
-        if (!handleItemUnitField(it, inp.dataset.pbField, e.target.value, inp.closest(".bi-card"))) it[inp.dataset.pbField] = e.target.value;
+        if (!handleItemUnitField(it, inp.dataset.pbField, e.target.value, inp.closest(".bi-card")) && !handleSqftCalcField(it, inp.dataset.pbField, e.target.value, inp.closest(".bi-card"), i)) it[inp.dataset.pbField] = e.target.value;
         refreshPurTotals();
       });
     });
@@ -8337,7 +9060,9 @@
       d.adjustments,
       "pb",
       () => renderPurchaseBillView(container),
-      refreshPurTotals
+      refreshPurTotals,
+      () => d.items,
+      gst
     );
     container.querySelectorAll("[data-pb-pay]").forEach((b) => b.addEventListener("click", () => { d.paymentType = b.dataset.pbPay; renderPurchaseBillView(container); }));
     const pAmt = container.querySelector("#pb-partial-amt"); if (pAmt) pAmt.addEventListener("input", (e) => { d.partialAmount = e.target.value; refreshPurTotals(); });
@@ -8353,7 +9078,7 @@
     if (!calc.supplier) { showToast("Please select a supplier first.", "error"); return; }
     const validItems = calc.itemsCalc.filter((it) => String(it.name || "").trim() && it.qty > 0 && it.rate >= 0);
     if (!validItems.length) { showToast("Please add at least one valid item.", "error"); return; }
-    if (calc.adjTooHigh) { showToast("Less amount bill total se zyada hai.", "error"); return; }
+    if (calc.adjTooHigh) { showToast(calc.adjWarnMsg || "Less amount bill total se zyada hai.", "error"); return; }
 
     const paidAtCreation = d.paymentType === "full" ? calc.grandTotal : d.paymentType === "partial" ? Math.min(calc.grandTotal, Math.max(0, round2(d.partialAmount))) : 0;
     const purExtraMerged = { ...(d.extraRaw && typeof d.extraRaw === "object" ? d.extraRaw : {}), ...(d.extra || {}), adjustments: calc.validAdjustments };
@@ -8364,8 +9089,8 @@
       SupplierName: calc.supplier.Name,
       SupplierPhone: calc.supplier.Phone,
       ItemsJSON: validItems.map((it) => gst
-        ? { itemId: String(it.itemId || "").trim(), name: String(it.name).trim(), hsn: String(it.hsn || "").trim(), qty: it.qty, unit: it.unit || "NOS", rate: it.rate, discountValue: it.discountValue, discountType: it.discountType, discount: it.discount, gstRate: it.gstRate, taxable: it.taxable, taxAmount: it.taxAmount, total: it.total }
-        : { itemId: String(it.itemId || "").trim(), name: String(it.name).trim(), qty: it.qty, unit: it.unit || "NOS", rate: it.rate, discountValue: it.discountValue, discountType: it.discountType, discount: it.discount, total: it.total }),
+        ? { itemId: String(it.itemId || "").trim(), name: String(it.name).trim(), hsn: String(it.hsn || "").trim(), qty: it.qty, unit: it.unit || "NOS", rate: it.rate, discountValue: it.discountValue, discountType: it.discountType, discount: it.discount, gstRate: it.gstRate, taxable: it.taxable, taxAmount: it.taxAmount, total: it.total, ...pickLineItemMetaPayload(it) }
+        : { itemId: String(it.itemId || "").trim(), name: String(it.name).trim(), qty: it.qty, unit: it.unit || "NOS", rate: it.rate, discountValue: it.discountValue, discountType: it.discountType, discount: it.discount, total: it.total, ...pickLineItemMetaPayload(it) }),
       ExtraJSON: JSON.stringify(purExtraMerged),
       TotalDiscount: calc.totalDiscount,
       GrandTotal: calc.grandTotal,
@@ -8557,8 +9282,8 @@
         const dType = it.discountType === "Rs" ? "Rs" : it.discountType === "%" ? "%" : toNum(it.discount) > 0 ? "Rs" : "%";
         const dVal = it.discountValue !== undefined && it.discountValue !== "" ? String(it.discountValue) : toNum(it.discount) > 0 ? String(it.discount) : "";
         return gst
-          ? { id: uid(), itemId: String(it.itemId || ""), name: String(it.name || ""), hsn: String(it.hsn || ""), qty: String(it.qty ?? "1"), unit: String(it.unit || "NOS").toUpperCase(), unitMode: "", customUnit: "", rate: String(it.rate ?? ""), discountValue: dVal, discountType: dType, gstRate: String(it.gstRate ?? "5") }
-          : { id: uid(), itemId: String(it.itemId || ""), name: String(it.name || ""), qty: String(it.qty ?? "1"), unit: String(it.unit || "NOS").toUpperCase(), unitMode: "", customUnit: "", rate: String(it.rate ?? ""), discountValue: dVal, discountType: dType };
+          ? { id: uid(), itemId: String(it.itemId || ""), name: String(it.name || ""), hsn: String(it.hsn || ""), qty: String(it.qty ?? "1"), unit: String(it.unit || "NOS").toUpperCase(), unitMode: "", customUnit: "", rate: String(it.rate ?? ""), discountValue: dVal, discountType: dType, gstRate: String(it.gstRate ?? "5"), metaNote: String(it.metaNote || ""), designNo: String(it.designNo || ""), color: String(it.color || ""), mrp: it.mrp !== undefined ? String(it.mrp) : "", batchNo: String(it.batchNo || ""), serialNo: String(it.serialNo || ""), warrantyMonths: it.warrantyMonths !== undefined ? String(it.warrantyMonths) : "", meta: it.meta && typeof it.meta === "object" ? { ...it.meta } : {} }
+          : { id: uid(), itemId: String(it.itemId || ""), name: String(it.name || ""), qty: String(it.qty ?? "1"), unit: String(it.unit || "NOS").toUpperCase(), unitMode: "", customUnit: "", rate: String(it.rate ?? ""), discountValue: dVal, discountType: dType, metaNote: String(it.metaNote || ""), designNo: String(it.designNo || ""), color: String(it.color || ""), mrp: it.mrp !== undefined ? String(it.mrp) : "", batchNo: String(it.batchNo || ""), serialNo: String(it.serialNo || ""), warrantyMonths: it.warrantyMonths !== undefined ? String(it.warrantyMonths) : "", meta: it.meta && typeof it.meta === "object" ? { ...it.meta } : {} };
       }) : [createEmptyItem(ws.activeMode)],
       discount: !gst && toNum(n.Discount) > 0 ? String(n.Discount) : "",
       notes: n.Notes || ""
@@ -8738,8 +9463,8 @@
       Reason: d.reason === "Other" ? (d.customReason.trim() || "Other") : d.reason,
       AffectsStock: d.noteType !== "Credit" && isInventoryEnabled() ? Boolean(d.affectsStock) : false,
       ItemsJSON: validItems.map((it) => gst
-        ? { itemId: String(it.itemId || "").trim(), name: String(it.name).trim(), hsn: String(it.hsn || "").trim(), qty: it.qty, unit: it.unit || "NOS", rate: it.rate, discountValue: it.discountValue, discountType: it.discountType, discount: it.discount, gstRate: it.gstRate, taxable: it.taxable, taxAmount: it.taxAmount, total: it.total }
-        : { itemId: String(it.itemId || "").trim(), name: String(it.name).trim(), qty: it.qty, unit: it.unit || "NOS", rate: it.rate, discountValue: it.discountValue, discountType: it.discountType, discount: it.discount, total: it.total }),
+        ? { itemId: String(it.itemId || "").trim(), name: String(it.name).trim(), hsn: String(it.hsn || "").trim(), qty: it.qty, unit: it.unit || "NOS", rate: it.rate, discountValue: it.discountValue, discountType: it.discountType, discount: it.discount, gstRate: it.gstRate, taxable: it.taxable, taxAmount: it.taxAmount, total: it.total, ...pickLineItemMetaPayload(it) }
+        : { itemId: String(it.itemId || "").trim(), name: String(it.name).trim(), qty: it.qty, unit: it.unit || "NOS", rate: it.rate, discountValue: it.discountValue, discountType: it.discountType, discount: it.discount, total: it.total, ...pickLineItemMetaPayload(it) }),
       TotalDiscount: calc.totalDiscount, GrandTotal: calc.grandTotal, Notes: String(d.notes || "").trim()
     };
     if (isEditing) { payload.NoteID = d.editingNoteId; payload.NoteNo = d.editingNoteNo; }
@@ -8860,10 +9585,35 @@
   function renderStockBranch(container, segHeader) {
     const gst = isGSTMode();
     const invOn = isInventoryEnabled();
+    const profile = getActiveCategoryProfile();
+    const batchOn = Boolean(profile.features.batchExpiry);
     const st = getStockStats();
+    if (!invOn) ws.stockSubTab = "items";
+    const subTab = invOn && ws.stockSubTab === "loss" ? "loss" : "items";
+
+    const subToggleHtml = invOn
+      ? `<div class="seg-sub-bar" style="margin-bottom:10px;">
+          <button type="button" class="bills-seg-btn ${subTab === "items" ? "active" : ""}" data-stk-sub="items">Items List</button>
+          <button type="button" class="bills-seg-btn ${subTab === "loss" ? "active" : ""}" data-stk-sub="loss">Damage / Wastage Log</button>
+        </div>`
+      : "";
+
+    if (subTab === "loss") {
+      renderStockLossLogBranch(container, segHeader, subToggleHtml);
+      return;
+    }
+
     const q = String(ws.stockSearch || "").trim().toLowerCase();
     let filt = ws.stockFilter || "all";
     if (!invOn && (filt === "low" || filt === "out")) filt = "all";
+    if (!batchOn && filt === "expiring") filt = "all";
+
+    const expSoonCount = batchOn
+      ? ws.items.filter((it) => {
+          const ex = getExpiryStatus((it.ItemMeta || {}).expiryDate);
+          return ex && (ex.state === "soon" || ex.state === "expired");
+        }).length
+      : 0;
 
     const filtered = [...ws.items]
       .sort((a, b) => a.Name.localeCompare(b.Name))
@@ -8872,17 +9622,24 @@
         if (filt === "services" && it.ItemType !== "Service") return false;
         if (filt === "low" && (!isItemStockTracked(it) || it.CurrentStock > it.MinStockAlert || it.CurrentStock <= 0)) return false;
         if (filt === "out" && (!isItemStockTracked(it) || it.CurrentStock > 0)) return false;
+        if (filt === "expiring") {
+          const ex = getExpiryStatus((it.ItemMeta || {}).expiryDate);
+          if (!ex || (ex.state !== "soon" && ex.state !== "expired")) return false;
+        }
         if (!q) return true;
+        const metaTxt = it.ItemMetaJSON ? String(it.ItemMetaJSON).toLowerCase() : "";
         return (
           it.Name.toLowerCase().includes(q) ||
           it.SKU.toLowerCase().includes(q) ||
           it.Category.toLowerCase().includes(q) ||
-          (gst && it.HSN.toLowerCase().includes(q))
+          (gst && it.HSN.toLowerCase().includes(q)) ||
+          metaTxt.includes(q)
         );
       });
 
     container.innerHTML = `
       ${segHeader}
+      ${subToggleHtml}
       ${
         invOn
           ? `<div class="stock-summary-grid">
@@ -8901,6 +9658,7 @@
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
         <button type="button" class="btn btn-primary btn-sm" id="stk-add-btn">+ Add Item</button>
+        ${invOn ? `<button type="button" class="btn btn-sm btn-loss-tint" id="stk-loss-btn">Damage / Wastage</button>` : ""}
         ${invOn ? `<button type="button" class="btn btn-secondary btn-sm" id="stk-pdf-btn">Stock Report PDF</button>` : ""}
         ${invOn ? `<button type="button" class="btn btn-outline-teal btn-sm" id="stk-recalc-btn" title="Recalculate all stock balances from bills, purchases & movements">&#x21bb; Sync / Recalc</button>` : ""}
       </div>
@@ -8914,6 +9672,7 @@
           <button type="button" class="pill-btn ${filt === "all" ? "active" : ""}" data-sf="all">All</button>
           ${invOn ? `<button type="button" class="pill-btn ${filt === "low" ? "active" : ""}" data-sf="low">Low Stock</button>` : ""}
           ${invOn ? `<button type="button" class="pill-btn ${filt === "out" ? "active" : ""}" data-sf="out">Out of Stock</button>` : ""}
+          ${batchOn ? `<button type="button" class="pill-btn ${filt === "expiring" ? "active" : ""}" data-sf="expiring">Expiring Soon${expSoonCount > 0 ? ` (${expSoonCount})` : ""}</button>` : ""}
           <button type="button" class="pill-btn ${filt === "goods" ? "active" : ""}" data-sf="goods">Goods</button>
           <button type="button" class="pill-btn ${filt === "services" ? "active" : ""}" data-sf="services">Services</button>
         </div>
@@ -8926,6 +9685,20 @@
               ${filtered.map((it) => {
                 const tracked = isItemStockTracked(it);
                 const pillHtml = getStockPillHtml(it);
+                const meta = it.ItemMeta || {};
+                const expInfo = batchOn ? getExpiryStatus(meta.expiryDate) : null;
+                const expBadge = expInfo && (expInfo.state === "expired" || expInfo.state === "soon")
+                  ? `<span class="exp-badge ${expInfo.state}">Exp: ${esc(fmtDate(expInfo.iso).slice(0, 8))}</span>`
+                  : "";
+                const metaLine = [
+                  profile.features.sareeMeta && meta.designNo ? `Design: ${meta.designNo}` : "",
+                  profile.features.sareeMeta && meta.color ? meta.color : "",
+                  profile.features.sqftCalc && meta.size ? meta.size : "",
+                  profile.features.batchExpiry && meta.mrp ? `MRP ${fmtINR(meta.mrp)}` : "",
+                  profile.features.batchExpiry && meta.batchNo ? `Batch: ${meta.batchNo}` : "",
+                  profile.features.serialWarranty && meta.brandModel ? meta.brandModel : "",
+                  profile.features.serialWarranty && meta.warrantyMonths ? `${meta.warrantyMonths} Mo Warr.` : ""
+                ].filter(Boolean).join(" · ");
                 return `
                 <div class="bill-row-card">
                   <div class="row-main">
@@ -8934,15 +9707,18 @@
                         <span>${esc(it.Name)}</span>
                         ${it.SKU ? `<span class="cat-pill">${esc(it.SKU)}</span>` : ""}
                         ${it.Category ? `<span class="cat-pill" style="background:#EFF6FF;color:#1D4ED8;">${esc(it.Category)}</span>` : ""}
+                        ${expBadge}
                       </div>
                       <div class="row-sub" style="margin-top:4px;">
                         Sale: <strong>${esc(fmtINR(it.SaleRate))}</strong> &nbsp;|&nbsp; Buy: <strong>${esc(fmtINR(it.PurchaseRate))}</strong>
                         ${gst ? ` &nbsp;|&nbsp; GST: <strong>${it.GSTRate}%</strong>${it.HSN ? ` · HSN: ${esc(it.HSN)}` : ""}` : ""}
+                        ${metaLine ? `<div style="margin-top:2px;font-size:11.5px;color:#475569;">${esc(metaLine)}</div>` : ""}
                       </div>
                     </div>
                     ${pillHtml ? `<div class="row-amount" style="flex:0 0 auto;">${pillHtml}</div>` : ""}
                   </div>
                   <div class="row-actions" style="margin-top:8px;">
+                    ${tracked ? `<button type="button" class="btn btn-sm btn-loss-tint" data-stk-loss="${esc(it.ItemID)}">Loss</button>` : ""}
                     ${tracked ? `<button type="button" class="btn btn-outline-teal btn-sm" data-stk-adj="${esc(it.ItemID)}">Adjust</button>` : ""}
                     ${tracked ? `<button type="button" class="btn btn-secondary btn-sm" data-stk-hist="${esc(it.ItemID)}">History</button>` : ""}
                     <button type="button" class="btn btn-outline-blue btn-sm" data-stk-edit="${esc(it.ItemID)}">Edit</button>
@@ -8955,7 +9731,10 @@
     `;
 
     container.querySelectorAll("[data-bv-tab]").forEach((b) => b.addEventListener("click", () => { ws.billsViewTab = b.dataset.bvTab; renderBillsView(container); }));
+    container.querySelectorAll("[data-stk-sub]").forEach((b) => b.addEventListener("click", () => { ws.stockSubTab = b.dataset.stkSub; renderStockBranch(container, segHeader); }));
     $("stk-add-btn").addEventListener("click", () => openItemFormModal(null, () => renderStockBranch(container, segHeader)));
+    const lossTopBtn = $("stk-loss-btn");
+    if (lossTopBtn) lossTopBtn.addEventListener("click", () => openRecordStockLossModal(null, () => renderStockBranch(container, segHeader)));
     const ea = $("stk-empty-add"); if (ea) ea.addEventListener("click", () => openItemFormModal(null, () => renderStockBranch(container, segHeader)));
     const pdfBtn = $("stk-pdf-btn");
     if (pdfBtn) pdfBtn.addEventListener("click", () => triggerStockReportPdf());
@@ -8987,10 +9766,359 @@
       const n = $("stk-search"); if (n) { n.focus(); if (typeof pos === "number") n.setSelectionRange(pos, pos); }
     });
     container.querySelectorAll("[data-sf]").forEach((b) => b.addEventListener("click", () => { ws.stockFilter = b.dataset.sf; renderStockBranch(container, segHeader); }));
+    container.querySelectorAll("[data-stk-loss]").forEach((b) => b.addEventListener("click", () => { const it = findCatalogItemById(b.dataset.stkLoss); if (it) openRecordStockLossModal(it, () => renderStockBranch(container, segHeader)); }));
     container.querySelectorAll("[data-stk-adj]").forEach((b) => b.addEventListener("click", () => { const it = findCatalogItemById(b.dataset.stkAdj); if (it) openAdjustStockModal(it, () => renderStockBranch(container, segHeader)); }));
     container.querySelectorAll("[data-stk-hist]").forEach((b) => b.addEventListener("click", () => { const it = findCatalogItemById(b.dataset.stkHist); if (it) openStockLedgerModal(it, () => renderStockBranch(container, segHeader)); }));
     container.querySelectorAll("[data-stk-edit]").forEach((b) => b.addEventListener("click", () => { const it = findCatalogItemById(b.dataset.stkEdit); if (it) openItemFormModal(it, () => renderStockBranch(container, segHeader)); }));
     container.querySelectorAll("[data-stk-del]").forEach((b) => b.addEventListener("click", () => { const it = findCatalogItemById(b.dataset.stkDel); if (it) confirmAndDeleteItem(it, () => renderStockBranch(container, segHeader)); }));
+  }
+
+  function renderStockLossLogBranch(container, segHeader, subToggleHtml) {
+    const monthFilter = String(ws.lossMonthFilter || "").trim();
+    const typeFilter = String(ws.lossTypeFilter || "all").toUpperCase();
+    const rows = ws.stockMovements
+      .filter(isLossMovement)
+      .filter((m) => (!monthFilter || String(m.MovementDate || "").slice(0, 7) === monthFilter))
+      .filter((m) => (typeFilter === "ALL" || String(m.MovementType || "").toUpperCase() === typeFilter))
+      .sort((a, b) => String(b.MovementDate).localeCompare(String(a.MovementDate)) || String(b.CreatedAt || b.MovementID).localeCompare(String(a.CreatedAt || a.MovementID)));
+
+    let totalQty = 0;
+    let totalLoss = 0;
+    rows.forEach((m) => {
+      const q = Math.abs(toNum(m.QtyChange));
+      const uc = Math.max(0, toNum(m.UnitCost));
+      const amt = toNum(m.LossAmount) > 0 ? toNum(m.LossAmount) : round2(q * uc);
+      totalQty = round2(totalQty + q);
+      totalLoss = round2(totalLoss + amt);
+    });
+    const fmtQ = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
+    const periodLabel = monthFilter || "All Time";
+
+    container.innerHTML = `
+      ${segHeader}
+      ${subToggleHtml}
+      <div class="stock-summary-grid" style="margin-bottom:10px;">
+        <div class="stock-sum-card"><span>Total Entries</span><strong>${rows.length}</strong></div>
+        <div class="stock-sum-card"><span>Total Qty Lost</span><strong>${esc(fmtQ(totalQty))}</strong></div>
+        <div class="stock-sum-card" style="grid-column:span 2;border-left:3.5px solid #DC2626;background:#FEF2F2;"><span>Total Loss Value</span><strong class="text-red" style="font-size:17px;">${esc(fmtINR(totalLoss))}</strong></div>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <button type="button" class="btn btn-sm btn-loss-tint" id="loss-add-btn">+ Record Loss</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="loss-pdf-btn">Download Loss PDF</button>
+      </div>
+
+      <div class="loss-info-note">Loss value is tracked separately for visibility (already included in Purchase cost, not double-counted in Expenses).</div>
+
+      <div class="form-row-2" style="margin-bottom:10px;">
+        <div class="form-field">
+          <label for="loss-month">Filter Month</label>
+          <input id="loss-month" type="month" class="input" value="${esc(monthFilter)}" />
+        </div>
+        <div class="form-field">
+          <label for="loss-type-f">Loss Type</label>
+          <select id="loss-type-f" class="select">
+            <option value="all" ${typeFilter === "ALL" ? "selected" : ""}>All Types</option>
+            ${LOSS_TYPES.map((t) => `<option value="${t.code}" ${typeFilter === t.code ? "selected" : ""}>${esc(t.short)}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+
+      ${
+        rows.length === 0
+          ? `<div class="empty-state"><h3>No Damage / Wastage entries</h3><p>Use "+ Record Loss" whenever goods break, expire, or go missing.</p></div>`
+          : `<div class="list-stack">
+              ${rows.map((m) => {
+                const it = findCatalogItemById(m.ItemID);
+                const unit = m.Unit || (it && it.Unit) || "NOS";
+                const q = Math.abs(toNum(m.QtyChange));
+                const uc = Math.max(0, round2(toNum(m.UnitCost)));
+                const amt = toNum(m.LossAmount) > 0 ? round2(toNum(m.LossAmount)) : round2(q * uc);
+                const tMeta = getLossTypeMeta(m.MovementType);
+                return `
+                  <div class="bill-row-card">
+                    <div class="row-main">
+                      <div style="min-width:0;flex:1;">
+                        <div class="row-title" style="flex-wrap:wrap;gap:6px;">
+                          <span class="mv-badge ${String(tMeta.code).toLowerCase()}">${esc(tMeta.short)}</span>
+                          <span>${esc(m.ItemName || (it && it.Name) || "Item")}</span>
+                        </div>
+                        <div class="row-sub" style="margin-top:3px;">
+                          ${esc(fmtDate(m.MovementDate))} &bull; <strong>-${esc(fmtQ(q))} ${esc(unit)}</strong> @ ${esc(fmtINR(uc))}
+                          ${m.Note ? `<div style="margin-top:2px;color:#475569;">${esc(m.Note)}</div>` : ""}
+                        </div>
+                      </div>
+                      <div class="row-amount">
+                        <strong class="text-red">${esc(fmtINR(amt))}</strong>
+                      </div>
+                    </div>
+                    <div class="row-actions" style="margin-top:8px;">
+                      <button type="button" class="btn btn-danger-soft btn-sm" data-loss-del="${esc(m.MovementID)}" data-loss-item="${esc(m.ItemID)}">Delete &amp; Restore Stock</button>
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>`
+      }
+    `;
+
+    container.querySelectorAll("[data-bv-tab]").forEach((b) => b.addEventListener("click", () => { ws.billsViewTab = b.dataset.bvTab; renderBillsView(container); }));
+    container.querySelectorAll("[data-stk-sub]").forEach((b) => b.addEventListener("click", () => { ws.stockSubTab = b.dataset.stkSub; renderStockBranch(container, segHeader); }));
+    $("loss-add-btn").addEventListener("click", () => openRecordStockLossModal(null, () => renderStockBranch(container, segHeader)));
+    $("loss-pdf-btn").addEventListener("click", () => triggerStockLossPdf(rows, periodLabel));
+    $("loss-month").addEventListener("change", (e) => { ws.lossMonthFilter = e.target.value || ""; renderStockBranch(container, segHeader); });
+    $("loss-type-f").addEventListener("change", (e) => { ws.lossTypeFilter = e.target.value || "all"; renderStockBranch(container, segHeader); });
+    container.querySelectorAll("[data-loss-del]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const mvId = b.dataset.lossDel;
+        const itemId = b.dataset.lossItem;
+        const ok = await confirmDialog({
+          title: "Delete Loss & Restore Stock?",
+          message: "This removes the loss entry and restores the deducted stock quantity back to the item.",
+          confirmLabel: "Delete & Restore",
+          danger: true
+        });
+        if (!ok) return;
+        try {
+          const res = await wsPost("deleteStockMovement", { MovementID: mvId, ItemID: itemId });
+          ws.stockMovements = ws.stockMovements.filter((x) => x.MovementID !== mvId);
+          const retItem = (res && res.item) || (res && res.data && res.data.item) || null;
+          if (retItem) upsertItemInState(retItem);
+          else {
+            const cur = findCatalogItemById(itemId);
+            if (cur) {
+              const newMvs = ws.stockMovements.filter((m) => m.ItemID === itemId);
+              upsertItemInState({ ...cur, CurrentStock: round2(cur.OpeningStock + newMvs.reduce((s, m) => s + m.QtyChange, 0)) });
+            }
+          }
+          persistWorkspaceCache();
+          showToast("Loss entry deleted & stock restored!", "success");
+          renderStockBranch(container, segHeader);
+        } catch (err) {
+          if (err && err.isAuthLock) return;
+          showToast((err && err.message) || "Failed to delete loss entry.", "error");
+        }
+      });
+    });
+  }
+
+  async function triggerStockLossPdf(rows, periodLabel) {
+    if (!window.BillingPDF || typeof window.BillingPDF.downloadStockLossPDF !== "function") {
+      showToast("PDF engine still loading — please try again.", "error");
+      return;
+    }
+    showPdfProgress("Generating Loss Report PDF...");
+    try {
+      const enriched = (rows || []).map((m) => {
+        const it = findCatalogItemById(m.ItemID);
+        return { ...m, ItemName: m.ItemName || (it && it.Name) || "Item", Unit: m.Unit || (it && it.Unit) || "NOS" };
+      });
+      await window.BillingPDF.downloadStockLossPDF(enriched, periodLabel || "All Time", ws.settings, ws.activeMode, getPlatformConfig());
+    } catch (err) {
+      showToast((err && err.message) || "Failed to generate Loss Report PDF.", "error");
+    } finally {
+      hidePdfProgress();
+    }
+  }
+
+  function openRecordStockLossModal(preselectedItem = null, onSaved = null) {
+    const trackedItems = ws.items.filter(isItemStockTracked).sort((a, b) => a.Name.localeCompare(b.Name));
+    if (!trackedItems.length) {
+      showToast("Add a stock-tracked Goods item first.", "warning");
+      return;
+    }
+    const profile = getActiveCategoryProfile();
+    let selItem = (preselectedItem && isItemStockTracked(preselectedItem)) ? preselectedItem : null;
+    const defCost = (it) => (it ? round2(it.PurchaseRate > 0 ? it.PurchaseRate : it.SaleRate) : 0);
+
+    const body = openModal({
+      title: "Record Damage / Wastage Loss",
+      bodyHtml: `
+        <form id="loss-form" class="form-grid" onsubmit="return false;" novalidate>
+          <input type="hidden" id="lf-item-id" value="${esc(selItem ? selItem.ItemID : "")}" />
+          <div class="form-field party-combo">
+            <label for="lf-item-search">Item *</label>
+            <input id="lf-item-search" type="text" class="input" data-item-id="${esc(selItem ? selItem.ItemID : "")}" placeholder="Search stock-tracked item..." value="${esc(selItem ? selItem.Name : "")}" autocomplete="off" />
+            <div id="lf-item-drop" class="party-dropdown hidden"></div>
+            <div id="lf-item-chip" class="${selItem ? "" : "hidden"}" style="font-size:12px;color:#0369A1;font-weight:700;margin-top:4px;">
+              ${selItem ? `Available: ${esc(selItem.CurrentStock)} ${esc(selItem.Unit)}` : ""}
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="lf-type">Loss Type *</label>
+              <select id="lf-type" class="select">
+                ${LOSS_TYPES.map((t) => `<option value="${t.code}" ${profile.defaultLossType === t.code ? "selected" : ""}>${esc(t.label)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="lf-date">Date</label>
+              <input id="lf-date" type="date" class="input" value="${getTodayISO()}" />
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="lf-qty">Quantity Lost *</label>
+              <input id="lf-qty" type="number" step="any" min="0" inputmode="decimal" class="input" placeholder="e.g. 2" />
+              <div id="lf-stock-prev" class="loss-stock-prev"></div>
+            </div>
+            <div class="form-field">
+              <label for="lf-cost">Unit Cost (₹)</label>
+              <input id="lf-cost" type="number" step="any" min="0" inputmode="decimal" class="input" value="${esc(selItem ? defCost(selItem) : "")}" placeholder="0.00" />
+            </div>
+          </div>
+          <div class="loss-val-pill">
+            <span>Estimated Loss Value:</span>
+            <strong id="lf-total-val">₹0.00</strong>
+          </div>
+          <div class="form-field">
+            <label for="lf-note">Reason / Remark</label>
+            <input id="lf-note" type="text" class="input" placeholder="e.g. Transport breakage, cutting waste, expired batch" />
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="lf-cancel">Cancel</button>
+            <button type="button" class="btn btn-danger" id="lf-save">Save Loss &amp; Deduct Stock</button>
+          </div>
+        </form>
+      `
+    });
+
+    const searchInp = body.querySelector("#lf-item-search");
+    const hiddenItemId = body.querySelector("#lf-item-id");
+    const drop = body.querySelector("#lf-item-drop");
+    const chip = body.querySelector("#lf-item-chip");
+    const qtyInp = body.querySelector("#lf-qty");
+    const costInp = body.querySelector("#lf-cost");
+    const prevEl = body.querySelector("#lf-stock-prev");
+    const totEl = body.querySelector("#lf-total-val");
+
+    const refreshPreview = () => {
+      const q = Math.max(0, round2(toNum(qtyInp.value)));
+      const c = Math.max(0, round2(toNum(costInp.value)));
+      totEl.textContent = fmtINR(round2(q * c));
+      if (!selItem) { prevEl.textContent = ""; return; }
+      const after = round2(selItem.CurrentStock - q);
+      prevEl.textContent = `Current: ${selItem.CurrentStock} → After Loss: ${after} ${selItem.Unit}`;
+      prevEl.className = `loss-stock-prev ${after < 0 ? "neg" : ""}`;
+    };
+
+    const drawItems = (qStr) => {
+      const q = String(qStr || "").trim().toLowerCase();
+      const hits = trackedItems.filter((it) => !q || it.Name.toLowerCase().includes(q) || it.SKU.toLowerCase().includes(q));
+      drop.innerHTML = hits.length
+        ? hits.slice(0, 25).map((it) => `<button type="button" class="party-opt" data-lf-pick="${esc(it.ItemID)}"><div><strong>${esc(it.Name)}</strong><small>Available: ${esc(it.CurrentStock)} ${esc(it.Unit)}</small></div><span style="font-size:12px;color:#B91C1C;font-weight:700;">Select</span></button>`).join("")
+        : `<div style="padding:10px;font-size:13px;color:#64748B;">No matching tracked item.</div>`;
+      drop.querySelectorAll("[data-lf-pick]").forEach((btn) => {
+        btn.addEventListener("mousedown", (ev) => ev.preventDefault());
+        btn.addEventListener("click", () => {
+          selItem = findCatalogItemById(btn.dataset.lfPick);
+          if (!selItem) return;
+          if (hiddenItemId) hiddenItemId.value = selItem.ItemID;
+          searchInp.dataset.itemId = selItem.ItemID;
+          searchInp.value = selItem.Name;
+          costInp.value = String(defCost(selItem));
+          chip.textContent = `Available: ${selItem.CurrentStock} ${selItem.Unit}`;
+          chip.classList.remove("hidden");
+          drop.classList.add("hidden");
+          refreshPreview();
+        });
+      });
+      drop.classList.remove("hidden");
+    };
+
+    searchInp.addEventListener("focus", () => drawItems(searchInp.value));
+    searchInp.addEventListener("input", () => drawItems(searchInp.value));
+    searchInp.addEventListener("blur", () => setTimeout(() => drop.classList.add("hidden"), 180));
+    qtyInp.addEventListener("input", refreshPreview);
+    costInp.addEventListener("input", refreshPreview);
+    refreshPreview();
+
+    body.querySelector("#lf-cancel").addEventListener("click", () => closeModal(false));
+
+    let isSavingLoss = false;
+    const handleLossSubmit = async (e) => {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      if (isSavingLoss) return;
+      const btn = body.querySelector("#lf-save");
+      try {
+        const pickedId =
+          (selItem && selItem.ItemID) ||
+          (hiddenItemId && hiddenItemId.value) ||
+          (searchInp && searchInp.dataset && searchInp.dataset.itemId) ||
+          "";
+        const resolvedItem = pickedId ? findCatalogItemById(pickedId) || selItem : selItem;
+        if (!resolvedItem) { showToast("Please select an item.", "error"); return; }
+        const rawQty = Number(qtyInp.value);
+        if (!Number.isFinite(rawQty) || rawQty <= 0) { showToast("Enter Quantity Lost (> 0).", "error"); return; }
+        const qty = round2(Math.abs(rawQty));
+        const unitCost = Math.max(0, round2(toNum(costInp.value)));
+        const lossType = body.querySelector("#lf-type").value || "DAMAGE";
+        const mvDate = body.querySelector("#lf-date").value || getTodayISO();
+        const note = body.querySelector("#lf-note").value.trim();
+
+        const payload = {
+          ItemID: resolvedItem.ItemID,
+          LossType: lossType,
+          MovementDate: mvDate,
+          Qty: qty,
+          UnitCost: unitCost,
+          Note: note
+        };
+        isSavingLoss = true;
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = `<span class="spinner"></span> Saving...`;
+        }
+        setModalLocked(true);
+
+        const res = await wsPost("recordStockLoss", payload);
+        const retItem = (res && res.item) || (res && res.data && res.data.item) || null;
+        if (retItem) upsertItemInState(retItem);
+        else upsertItemInState({ ...resolvedItem, CurrentStock: round2(resolvedItem.CurrentStock - qty) });
+        const retMv = (res && res.movement) || (res && res.data && res.data.movement) || null;
+        const mvObj = normalizeStockMovement(
+          retMv || {
+            MovementID: uid(),
+            ItemID: resolvedItem.ItemID,
+            ItemName: resolvedItem.Name,
+            Unit: resolvedItem.Unit,
+            MovementDate: mvDate,
+            MovementType: lossType,
+            QtyChange: -qty,
+            UnitCost: unitCost,
+            LossAmount: round2(qty * unitCost),
+            RefType: "LOSS",
+            Note: note,
+            CreatedAt: new Date().toISOString()
+          }
+        );
+        ws.stockMovements.unshift(mvObj);
+        persistWorkspaceCache();
+        setModalLocked(false);
+        closeModal(true);
+        showToast(`Loss recorded & stock updated (-${qty} ${resolvedItem.Unit}).`, "success");
+        if (typeof onSaved === "function") onSaved();
+        else renderActiveView();
+      } catch (err) {
+        setModalLocked(false);
+        if (err && err.isAuthLock) return;
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = "Save Loss & Deduct Stock";
+        }
+        showToast((err && err.message) || "Failed to record stock loss.", "error");
+      } finally {
+        isSavingLoss = false;
+      }
+    };
+
+    const lossForm = body.querySelector("#loss-form");
+    if (lossForm) lossForm.addEventListener("submit", handleLossSubmit);
+    const lossSaveBtn = body.querySelector("#lf-save");
+    if (lossSaveBtn) lossSaveBtn.addEventListener("click", handleLossSubmit);
   }
 
   function openItemFormModal(existing = null, onSaved = null) {
@@ -8998,9 +10126,13 @@
     const invOn = isInventoryEnabled();
     const isEdit = Boolean(existing);
     const it = existing || {};
+    const profile = getActiveCategoryProfile();
+    const pf = profile.features || {};
+    const imMeta = parseItemMeta(it.ItemMeta || it.ItemMetaJSON);
+    const orderedUnits = getOrderedUnitPresets(profile);
     let itemType = it.ItemType === "Service" ? "Service" : "Goods";
     let trackStock = isEdit ? (String(it.TrackStock || "Yes").toLowerCase() !== "no") : true;
-    const unitInfo = resolveItemUnit({ unit: it.Unit || "NOS" });
+    const unitInfo = resolveItemUnit({ unit: it.Unit || profile.defaultUnit || "NOS" });
     const existingCats = Array.from(new Set(ws.items.map((x) => x.Category).filter(Boolean)));
     const showStockInputs = () => invOn && itemType === "Goods" && trackStock;
 
@@ -9030,7 +10162,7 @@
           <div class="form-field">
             <label for="im-unit">Unit</label>
             <select id="im-unit" class="select">
-              ${UNIT_PRESETS.map((u) => `<option value="${u}" ${unitInfo.selectVal === u ? "selected" : ""}>${u}</option>`).join("")}
+              ${orderedUnits.map((u) => `<option value="${u}" ${unitInfo.selectVal === u ? "selected" : ""}>${u}</option>`).join("")}
               <option value="OTHER" ${unitInfo.selectVal === "OTHER" ? "selected" : ""}>Other (Custom)</option>
             </select>
             <input id="im-unit-custom" type="text" class="input ${unitInfo.isCustom ? "" : "hidden"}" value="${esc(unitInfo.customVal)}" placeholder="Enter custom unit" maxlength="16" style="text-transform:uppercase;margin-top:6px;" />
@@ -9056,12 +10188,43 @@
               <div class="form-field">
                 <label for="im-gst">GST %</label>
                 <select id="im-gst" class="select">
-                  ${GST_RATES.map((r) => `<option value="${r}" ${Number(isEdit ? it.GSTRate : 5) === r ? "selected" : ""}>${r}%</option>`).join("")}
+                  ${GST_RATES.map((r) => `<option value="${r}" ${Number(isEdit ? it.GSTRate : profile.defaultGst) === r ? "selected" : ""}>${r}%</option>`).join("")}
                 </select>
               </div>
             </div>`
               : ""
           }
+          ${pf.sareeMeta ? `
+            <div class="st-series-head">Textile / Saree Details</div>
+            <div class="form-row-2">
+              <div class="form-field"><label for="im-m-design">Design / Catalog No.</label><input id="im-m-design" type="text" class="input" value="${esc(imMeta.designNo || "")}" placeholder="e.g. D-104" /></div>
+              <div class="form-field"><label for="im-m-color">Color</label><input id="im-m-color" type="text" class="input" value="${esc(imMeta.color || "")}" placeholder="e.g. Red / Maroon" /></div>
+            </div>
+            <div class="form-field"><label for="im-m-cut">Cut / Length (Mtr)</label><input id="im-m-cut" type="text" class="input" value="${esc(imMeta.cut || "")}" placeholder="e.g. 6.3 Mtr with blouse" /></div>
+          ` : ""}
+          ${pf.sqftCalc ? `
+            <div class="st-series-head">Granite / Marble / Tiles Details</div>
+            <div class="form-row-2">
+              <div class="form-field"><label for="im-m-size">Size (L &times; W)</label><input id="im-m-size" type="text" class="input" value="${esc(imMeta.size || "")}" placeholder="e.g. 8×4 ft" /></div>
+              <div class="form-field"><label for="im-m-finish">Thickness / Finish</label><input id="im-m-finish" type="text" class="input" value="${esc(imMeta.finish || "")}" placeholder="e.g. 18mm Polish" /></div>
+            </div>
+            <div class="form-field"><label for="im-m-lot">Lot / Slab No.</label><input id="im-m-lot" type="text" class="input" value="${esc(imMeta.lotNo || "")}" placeholder="e.g. LOT-42" /></div>
+          ` : ""}
+          ${pf.batchExpiry ? `
+            <div class="st-series-head">MRP / Batch / Expiry Details</div>
+            <div class="form-row-2">
+              <div class="form-field"><label for="im-m-mrp">MRP (₹)</label><input id="im-m-mrp" type="number" step="any" min="0" inputmode="decimal" class="input" value="${esc(imMeta.mrp ?? "")}" placeholder="0.00" /></div>
+              <div class="form-field"><label for="im-m-batch">Batch No.</label><input id="im-m-batch" type="text" class="input" value="${esc(imMeta.batchNo || "")}" placeholder="Optional" /></div>
+            </div>
+            <div class="form-field"><label for="im-m-exp">Expiry Date</label><input id="im-m-exp" type="date" class="input" value="${esc(parseDateISO(imMeta.expiryDate || ""))}" /></div>
+          ` : ""}
+          ${pf.serialWarranty ? `
+            <div class="st-series-head">Electronics / Warranty Details</div>
+            <div class="form-row-2">
+              <div class="form-field"><label for="im-m-brand">Brand / Model</label><input id="im-m-brand" type="text" class="input" value="${esc(imMeta.brandModel || "")}" placeholder="e.g. Samsung A15" /></div>
+              <div class="form-field"><label for="im-m-war">Default Warranty (Months)</label><input id="im-m-war" type="number" min="0" step="1" inputmode="numeric" class="input" value="${esc(imMeta.warrantyMonths ?? "")}" placeholder="e.g. 12" /></div>
+            </div>
+          ` : ""}
           <div id="im-track-wrap" class="${itemType === "Goods" && invOn ? "" : "hidden"}">
             <label class="affects-stock-row" style="background:#F0F9FF;border-color:#BAE6FD;margin-top:0;">
               <input type="checkbox" id="im-track-stock" ${trackStock ? "checked" : ""} />
@@ -9131,6 +10294,29 @@
         : (invOn ? (trackStock ? "Yes" : "No") : (isEdit ? (it.TrackStock || "No") : "No"));
       const opening = (itemType === "Service" || trackVal === "No") ? (isEdit ? it.OpeningStock || 0 : 0) : round2(toNum(body.querySelector("#im-open").value));
       const minAlert = (itemType === "Service" || trackVal === "No") ? (isEdit ? it.MinStockAlert || 0 : 0) : Math.max(0, round2(toNum(body.querySelector("#im-min").value)));
+      const nextMeta = { ...imMeta };
+      if (pf.sareeMeta) {
+        nextMeta.designNo = body.querySelector("#im-m-design").value.trim();
+        nextMeta.color = body.querySelector("#im-m-color").value.trim();
+        nextMeta.cut = body.querySelector("#im-m-cut").value.trim();
+      }
+      if (pf.sqftCalc) {
+        nextMeta.size = body.querySelector("#im-m-size").value.trim();
+        nextMeta.finish = body.querySelector("#im-m-finish").value.trim();
+        nextMeta.lotNo = body.querySelector("#im-m-lot").value.trim();
+      }
+      if (pf.batchExpiry) {
+        const mv = toNum(body.querySelector("#im-m-mrp").value);
+        nextMeta.mrp = mv > 0 ? round2(mv) : "";
+        nextMeta.batchNo = body.querySelector("#im-m-batch").value.trim();
+        nextMeta.expiryDate = body.querySelector("#im-m-exp").value || "";
+      }
+      if (pf.serialWarranty) {
+        nextMeta.brandModel = body.querySelector("#im-m-brand").value.trim();
+        const wv = Math.floor(toNum(body.querySelector("#im-m-war").value));
+        nextMeta.warrantyMonths = wv > 0 ? wv : "";
+      }
+      Object.keys(nextMeta).forEach((k) => { if (nextMeta[k] === "" || nextMeta[k] === null || nextMeta[k] === undefined) delete nextMeta[k]; });
       const payload = {
         Name: name,
         SKU: body.querySelector("#im-sku").value.trim(),
@@ -9143,7 +10329,8 @@
         HSN: gst ? body.querySelector("#im-hsn").value.trim() : "",
         GSTRate: gst ? Math.max(0, toNum(body.querySelector("#im-gst").value)) : 0,
         OpeningStock: opening,
-        MinStockAlert: minAlert
+        MinStockAlert: minAlert,
+        ItemMetaJSON: Object.keys(nextMeta).length ? JSON.stringify(nextMeta) : ""
       };
       if (isEdit) payload.ItemID = it.ItemID;
 
@@ -9263,14 +10450,15 @@
 
     body.querySelector("#adj-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const qVal = round2(toNum(qtyInp.value));
-      if (adjMode !== "SET" && qVal <= 0) { showToast("Enter a positive quantity.", "error"); return; }
+      const rawQty = Number(qtyInp.value);
+      if (!Number.isFinite(rawQty)) { showToast("Enter a valid quantity.", "error"); return; }
+      if (adjMode !== "SET" && rawQty <= 0) { showToast("Enter a positive quantity (> 0).", "error"); return; }
+      if (adjMode === "SET" && rawQty < 0) { showToast("Exact stock count cannot be negative.", "error"); return; }
       const payload = {
         ItemID: item.ItemID,
-        ItemName: item.Name,
+        AdjustType: adjMode, // "IN" | "OUT" | "SET"
+        Qty: adjMode === "SET" ? round2(rawQty) : round2(Math.abs(rawQty)),
         MovementDate: body.querySelector("#adj-date").value || getTodayISO(),
-        Mode: adjMode,
-        Quantity: qVal,
         Note: body.querySelector("#adj-note").value.trim()
       };
       const btn = body.querySelector("#adj-save");
@@ -9342,7 +10530,11 @@
         return { ...m, bal: running };
       }).reverse();
 
-      const mvClass = (t) => (t === "PURCHASE" || t === "SALE_RETURN" || t === "ADJUST_IN" ? "in" : t === "SALE" || t === "PURCHASE_RETURN" || t === "ADJUST_OUT" ? "out" : "adj");
+      const mvClass = (t) => {
+        const up = String(t || "").toUpperCase();
+        if (["DAMAGE", "WASTAGE", "EXPIRED", "THEFT_LOSS", "SAMPLE_FREE"].includes(up)) return up.toLowerCase();
+        return up === "PURCHASE" || up === "SALE_RETURN" || up === "ADJUST_IN" ? "in" : up === "SALE" || up === "PURCHASE_RETURN" || up === "ADJUST_OUT" ? "out" : "adj";
+      };
       const fmtQ = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
 
       root.innerHTML = `
@@ -10937,6 +12129,26 @@
               <label for="st-website">Website</label>
               <input id="st-website" type="text" class="input" value="${esc(s.Website || "")}" placeholder="www.myshop.com" />
             </div>
+            ${(() => {
+              const curProf = getActiveCategoryProfile();
+              return `
+              <div class="st-series-head">Business Category Profile</div>
+              <div class="form-field">
+                <label for="st-biz-cat">Shop / Business Category</label>
+                <select id="st-biz-cat" class="select">
+                  ${Object.values(SHOP_CATEGORIES).map((c) => `<option value="${c.code}" ${curProf.code === c.code ? "selected" : ""}>${esc(c.label)}</option>`).join("")}
+                </select>
+              </div>
+              <details class="cat-feat-acc">
+                <summary>Customize Category Features</summary>
+                <div class="cat-feat-grid">
+                  <label class="cat-feat-chk"><input type="checkbox" id="st-feat-sqft" ${curProf.features.sqftCalc ? "checked" : ""} /> SQFT L&times;W Calculator</label>
+                  <label class="cat-feat-chk"><input type="checkbox" id="st-feat-saree" ${curProf.features.sareeMeta ? "checked" : ""} /> Design / Color / Cut Fields</label>
+                  <label class="cat-feat-chk"><input type="checkbox" id="st-feat-batch" ${curProf.features.batchExpiry ? "checked" : ""} /> MRP / Batch / Expiry</label>
+                  <label class="cat-feat-chk"><input type="checkbox" id="st-feat-serial" ${curProf.features.serialWarranty ? "checked" : ""} /> IMEI / Serial &amp; Warranty</label>
+                </div>
+              </details>`;
+            })()}
             ${
               gst
                 ? `
@@ -11193,6 +12405,18 @@
       logoMeta.textContent = "Logo removed — click Save Settings to apply";
     });
 
+    const stCatSel = body.querySelector("#st-biz-cat");
+    if (stCatSel) {
+      stCatSel.addEventListener("change", () => {
+        const preset = SHOP_CATEGORIES[stCatSel.value] || SHOP_CATEGORIES.GENERAL;
+        const f = preset.features;
+        body.querySelector("#st-feat-sqft").checked = Boolean(f.sqftCalc);
+        body.querySelector("#st-feat-saree").checked = Boolean(f.sareeMeta);
+        body.querySelector("#st-feat-batch").checked = Boolean(f.batchExpiry);
+        body.querySelector("#st-feat-serial").checked = Boolean(f.serialWarranty);
+      });
+    }
+
     body.querySelector("#st-cancel").addEventListener("click", () => closeModal(false));
     body.querySelector("#st-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -11226,6 +12450,15 @@
         Phone: body.querySelector("#st-phone").value.trim(),
         Email: body.querySelector("#st-email").value.trim(),
         Website: body.querySelector("#st-website").value.trim(),
+        BusinessCategory: body.querySelector("#st-biz-cat") ? body.querySelector("#st-biz-cat").value : "GENERAL",
+        CategoryConfigJSON: JSON.stringify({
+          features: {
+            sqftCalc: Boolean(body.querySelector("#st-feat-sqft") && body.querySelector("#st-feat-sqft").checked),
+            sareeMeta: Boolean(body.querySelector("#st-feat-saree") && body.querySelector("#st-feat-saree").checked),
+            batchExpiry: Boolean(body.querySelector("#st-feat-batch") && body.querySelector("#st-feat-batch").checked),
+            serialWarranty: Boolean(body.querySelector("#st-feat-serial") && body.querySelector("#st-feat-serial").checked)
+          }
+        }),
         GSTIN: gst ? body.querySelector("#st-gstin").value.trim().toUpperCase() : "",
         PAN: gst ? body.querySelector("#st-pan").value.trim().toUpperCase() : "",
         State: gst && selOpt && selOpt.dataset.stateName ? selOpt.dataset.stateName : "",
@@ -11280,6 +12513,10 @@
         // Immediately reflect all newly saved fields locally even if backend sheet lacks new optional columns
         ws.settings = { ...(ws.settings || {}), ...payload };
         persistWorkspaceCache();
+        try {
+          const curU = getAuthUser();
+          if (curU) writeJsonLS(LS_USER, { ...curU, businessCategory: payload.BusinessCategory });
+        } catch (_e) {}
         // Update authUser.shopLogo in localStorage & refresh header/launcher/PWA manifest branding
         persistUserShopLogo(currentLogoDataUrl, bizName);
         setModalLocked(false);
@@ -11484,7 +12721,7 @@
     const body = openModal({
       title: "Send to CA (GST-Only Export)",
       bodyHtml: `
-        <form id="ca-form" class="form-grid" novalidate>
+        <form id="ca-form" class="form-grid" onsubmit="return false;" novalidate>
           <div class="ca-privacy-note">
             <span>&#128274;</span>
             <span>Only selected GST data is exported. Non-GST bills, passwords, stock logs, shop logo, bank/UPI details &amp; full backups are NEVER sent.</span>
@@ -12330,6 +13567,8 @@
   }
 
   function bootstrap() {
+    if (!ws.draft) ws.draft = createEmptyDraft("GST");
+    if (!ws.purchaseDraft) ws.purchaseDraft = createEmptyPurchaseDraft("GST");
     const bootCfg = getPlatformConfig();
     applyPlatformConfigToUI(bootCfg);
     applyGlobalAppBranding(bootCfg, getAuthUser());

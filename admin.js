@@ -55,6 +55,20 @@
     return Math.round((exp.getTime() - today.getTime()) / 86400000);
   }
 
+  const ADMIN_CATEGORY_LABELS = {
+    GENERAL: "General / Trading",
+    SAREE_TEXTILE: "Saree / Textile",
+    GRANITE_TILES: "Granite / Tiles",
+    KIRANA_GROCERY: "Kirana / FMCG",
+    ELECTRONICS_MOBILE: "Mobile / Electronics",
+    HARDWARE_ELECTRICAL: "Hardware / Electrical"
+  };
+
+  function getAdminCategoryLabel(code) {
+    const key = String(code || "GENERAL").trim().toUpperCase();
+    return ADMIN_CATEGORY_LABELS[key] || ADMIN_CATEGORY_LABELS.GENERAL;
+  }
+
   function normalizeShop(raw) {
     if (!raw || typeof raw !== "object") return null;
     const shopId = String(raw.shopId || raw.ShopID || raw.id || "").trim();
@@ -64,6 +78,7 @@
     const username = String(raw.username || raw.Username || "").trim();
     const role = String(raw.role || raw.Role || "Owner").trim();
     const planName = String(raw.planName || raw.PlanName || "Free Trial").trim();
+    const businessCategory = String(raw.businessCategory || raw.BusinessCategory || "GENERAL").trim().toUpperCase() || "GENERAL";
     const expiryDate = parseDateISO(raw.expiryDate || raw.ExpiryDate || raw.validTill || raw.ValidTill);
     const daysLeft = computeDaysLeft(expiryDate, raw.daysLeft ?? raw.DaysLeft);
     const rawStatus = String(raw.status || raw.Status || "Active").trim();
@@ -90,6 +105,7 @@
       username,
       role,
       planName,
+      businessCategory,
       expiryDate,
       daysLeft,
       isExpired: expiredFlag || bucket === "expired",
@@ -178,6 +194,7 @@
     const origExpiry = String(shop.expiryDate || "").trim();
     const origPlan = String(shop.planName || "").trim();
     const origStatus = shop.bucket === "blocked" ? "Blocked" : "Active";
+    const origCategory = ADMIN_CATEGORY_LABELS[shop.businessCategory] ? shop.businessCategory : "GENERAL";
 
     const body = app().openModal({
       title: `Edit Shop — ${shop.shopName}`,
@@ -224,6 +241,13 @@
           </div>
 
           <div class="form-field">
+            <label for="ae-category">Business Category</label>
+            <select id="ae-category" class="select">
+              ${Object.entries(ADMIN_CATEGORY_LABELS).map(([k, lbl]) => `<option value="${k}" ${origCategory === k ? "selected" : ""}>${esc(lbl)}</option>`).join("")}
+            </select>
+          </div>
+
+          <div class="form-field">
             <label for="ae-password">New Password <span class="label-hint">(optional — leave blank to keep current)</span></label>
             <div class="pwd-wrap">
               <input id="ae-password" type="password" class="input input-pwd" placeholder="Enter new password (min 6 chars)" autocomplete="new-password" />
@@ -244,6 +268,7 @@
     const expiryInp = body.querySelector("#ae-expiry");
     const planInp = body.querySelector("#ae-plan");
     const statusSel = body.querySelector("#ae-status");
+    const catSel = body.querySelector("#ae-category");
     const pwdInp = body.querySelector("#ae-password");
     const resetBtn = body.querySelector("#ae-ext-reset");
     const noticeEl = body.querySelector("#ae-draft-notice");
@@ -252,13 +277,15 @@
       const curExpiry = expiryInp.value.trim();
       const curPlan = planInp.value.trim();
       const curStatus = statusSel.value;
+      const curCategory = catSel ? catSel.value : origCategory;
       const curPwd = pwdInp.value;
 
       const expiryChanged = curExpiry !== origExpiry;
       const planChanged = curPlan !== origPlan;
       const statusChanged = curStatus !== origStatus;
+      const catChanged = curCategory !== origCategory;
       const pwdChanged = curPwd.length > 0;
-      const hasAnyChange = expiryChanged || planChanged || statusChanged || pwdChanged;
+      const hasAnyChange = expiryChanged || planChanged || statusChanged || catChanged || pwdChanged;
 
       resetBtn.classList.toggle("has-changes", hasAnyChange);
       if (!hasAnyChange) {
@@ -277,6 +304,9 @@
       }
       if (statusChanged) {
         parts.push(`Status: ${origStatus} → ${curStatus}`);
+      }
+      if (catChanged) {
+        parts.push(`Category: ${getAdminCategoryLabel(origCategory)} → ${getAdminCategoryLabel(curCategory)}`);
       }
       if (pwdChanged) {
         parts.push("New password will be set");
@@ -306,6 +336,7 @@
       expiryInp.value = origExpiry;
       planInp.value = origPlan;
       statusSel.value = origStatus;
+      if (catSel) catSel.value = origCategory;
       refreshDraftNotice();
     });
 
@@ -313,6 +344,7 @@
     expiryInp.addEventListener("change", refreshDraftNotice);
     planInp.addEventListener("input", refreshDraftNotice);
     statusSel.addEventListener("change", refreshDraftNotice);
+    if (catSel) catSel.addEventListener("change", refreshDraftNotice);
     pwdInp.addEventListener("input", refreshDraftNotice);
 
     body.querySelector("#ae-cancel").addEventListener("click", () => app().closeModal(false));
@@ -339,7 +371,8 @@
         shopId: shop.shopId,
         expiryDate,
         planName,
-        status
+        status,
+        businessCategory: catSel ? catSel.value : origCategory
       };
       if (newPassword) payload.newPassword = newPassword;
 
@@ -423,6 +456,7 @@
               <div>
                 <h3 class="shop-card-title">${esc(s.shopName)}</h3>
                 <div class="shop-card-id">ID: ${esc(s.shopId || "—")} ${s.ownerName ? `· ${esc(s.ownerName)}` : ""}</div>
+                <div style="margin-top:4px;"><span class="shop-cat-badge">${esc(getAdminCategoryLabel(s.businessCategory))}</span></div>
               </div>
               ${formatDaysLeftBadge(s)}
             </div>

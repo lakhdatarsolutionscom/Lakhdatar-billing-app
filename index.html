@@ -24,7 +24,7 @@
   />
 
   <!-- Core Stylesheet & Support Chatbot -->
-  <link rel="stylesheet" href="./style.css?v=13" />
+  <link rel="stylesheet" href="./style.css?v=16" />
   <link rel="stylesheet" href="./chatbot.css?v=12" />
 
   <!-- Reliable CDN libraries for Vector A4 PDF (jsPDF + AutoTable), SheetJS Excel & UPI QR generation -->
@@ -34,10 +34,10 @@
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.full.min.js" defer></script>
 
   <!-- App Modules (strictly relative paths) -->
-  <script src="./pdf.js?v=13" defer></script>
-  <script src="./admin.js?v=14" defer></script>
-  <script src="./app.js?v=14" defer></script>
-  <script src="./chatbot.js?v=14" defer></script>
+  <script src="./pdf.js?v=16" defer></script>
+  <script src="./admin.js?v=16" defer></script>
+  <script src="./app.js?v=19" defer></script>
+  <script src="./chatbot.js?v=16" defer></script>
 </head>
 <body data-mode="">
 
@@ -197,6 +197,17 @@
                     required
                   />
                 </div>
+              </div>
+              <div class="form-field">
+                <label for="su-category">Shop / Business Category</label>
+                <select id="su-category" class="select">
+                  <option value="GENERAL" selected>General / Trading Shop</option>
+                  <option value="SAREE_TEXTILE">Saree / Textile &amp; Garments</option>
+                  <option value="GRANITE_TILES">Granite / Marble / Tiles</option>
+                  <option value="KIRANA_GROCERY">Kirana / Grocery / FMCG</option>
+                  <option value="ELECTRONICS_MOBILE">Mobile / Electronics</option>
+                  <option value="HARDWARE_ELECTRICAL">Hardware / Sanitary / Electrical</option>
+                </select>
               </div>
               <div class="form-field">
                 <label for="su-username">Username <span class="label-hint">(lowercase, no spaces)</span> *</label>

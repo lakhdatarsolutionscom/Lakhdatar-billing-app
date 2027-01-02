@@ -4578,40 +4578,117 @@ a {
   background: #f8fafc;
   border: 1px solid #cbd5e1;
   border-radius: 10px;
-  padding: 7px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
 }
-.adj-row-bot {
+.adj-top {
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
   min-width: 0;
 }
-.adj-row-bot select {
-  flex: 0 0 110px;
-  width: 110px;
-  height: 38px;
-  font-size: 13.5px;
-  font-weight: 700;
-  padding: 0 6px;
-}
-.adj-row-bot input[type="number"] {
+.adj-top input[type="text"] {
   flex: 1 1 auto;
   min-width: 0;
   width: 0;
-  height: 38px;
-  font-size: 14px;
-  text-align: right;
+  height: 36px;
+  font-size: 13.5px;
+  padding: 0 9px;
 }
-.adj-row-bot .adj-rm-btn {
-  flex: 0 0 38px;
-  width: 38px;
-  height: 38px;
+.adj-rm-btn {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   font-size: 18px;
   line-height: 1;
+}
+.adj-grid-gst {
+  display: grid !important;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.1fr) minmax(0, 1.05fr) !important;
+  gap: 8px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+.adj-grid-nongst {
+  display: grid !important;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.35fr) !important;
+  gap: 8px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+.adj-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.adj-cell label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #475569;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.adj-row input,
+.adj-row select {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  height: 38px;
+  font-size: 13.5px;
+  box-sizing: border-box;
+  border-radius: 8px;
+}
+.adj-row select {
+  appearance: auto !important;
+  -webkit-appearance: menulist !important;
+  font-weight: 700;
+  padding: 0 4px 0 6px !important;
+  pointer-events: auto !important;
+}
+.adj-row input[type="number"] {
+  text-align: right;
+  padding: 0 8px;
+}
+.adj-tax-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding-top: 2px;
+  border-top: 1px dashed #e2e8f0;
+}
+.adj-tax-meta input[type="text"] {
+  flex: 0 1 120px;
+  max-width: 120px;
+  height: 31px !important;
+  font-size: 12px !important;
+  padding: 0 7px;
+  text-transform: uppercase;
+}
+.adj-tax-pill {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0f766e;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.adj-tax-pill.less {
+  color: #15803d;
 }
 .adj-hint {
   font-size: 11px;
@@ -4823,4 +4900,183 @@ a {
   .ov-kpi-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
   }
+}
+
+/* =========================================================
+   BUSINESS CATEGORY PROFILES & DAMAGE / WASTAGE LOSS MODULE
+   ========================================================= */
+.shop-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: #ede9fe;
+  color: #5b21b6;
+  border: 1px solid #ddd6fe;
+  white-space: nowrap;
+}
+.cat-feat-acc {
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+  padding: 8px 10px;
+}
+.cat-feat-acc summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #334155;
+  user-select: none;
+}
+.cat-feat-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 7px;
+  margin-top: 9px;
+}
+.cat-feat-chk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1e293b;
+  cursor: pointer;
+  margin: 0;
+}
+.cat-feat-chk input {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+}
+.bi-meta-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 7px 8px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 9px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.bi-meta-strip .bi-field label {
+  font-size: 10.5px !important;
+  color: #475569;
+}
+.bi-meta-strip .bi-field input,
+.bi-meta-strip .bi-field select {
+  height: 36px !important;
+  font-size: 13px !important;
+  padding: 0 8px;
+}
+.bi-sqft-acc {
+  border: 1px dashed #93c5fd;
+  background: #eff6ff;
+  border-radius: 9px;
+  padding: 6px 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.bi-sqft-acc summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1d4ed8;
+  user-select: none;
+}
+.bi-sqft-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 7px;
+}
+.bi-sqft-grid .bi-field input,
+.bi-sqft-grid .bi-field select {
+  height: 36px !important;
+  font-size: 13.5px !important;
+}
+.bi-sqft-note {
+  margin-top: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1e40af;
+}
+.exp-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.exp-badge.soon {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+.exp-badge.expired {
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+}
+.btn-loss-tint {
+  background: #fef2f2 !important;
+  color: #b91c1c !important;
+  border: 1.5px solid #fca5a5 !important;
+  font-weight: 700;
+}
+.btn-loss-tint:hover {
+  background: #fee2e2 !important;
+}
+.loss-val-pill {
+  background: #fef2f2;
+  border: 1.5px solid #fca5a5;
+  color: #991b1b;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 13.5px;
+  font-weight: 800;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.loss-stock-prev {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+  margin-top: 4px;
+}
+.loss-stock-prev.neg {
+  color: #b91c1c;
+}
+.mv-badge.damage,
+.mv-badge.expired {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.mv-badge.wastage,
+.mv-badge.theft_loss {
+  background: #fef3c7;
+  color: #92400e;
+}
+.mv-badge.sample_free {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+.loss-info-note {
+  font-size: 11.5px;
+  color: #475569;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+}
+.ov-loss-chip {
+  color: #b91c1c;
+  font-weight: 700;
 }
